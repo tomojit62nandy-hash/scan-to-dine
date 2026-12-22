@@ -4,6 +4,7 @@ import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from '@playwright/test';
 import { makePassword, startReleaseServer } from './fixtures/local-release-server.js';
+import { activateTableCode } from './fixtures/table-code.js';
 
 test('WhatsApp queues committed orders, retries across restart and sends one confirmed-sales summary', async ({request}, testInfo) => {
   test.setTimeout(35000);
@@ -59,16 +60,17 @@ test('WhatsApp queues committed orders, retries across restart and sends one con
     expect((await post('/internal/notifications/run',{})).status()).toBe(404);
     const wake = () => request.post(app.url + '/internal/notifications/run',{headers:{Authorization:'Bearer ' + schedulerToken}});
     const guest = 'guest=' + 'c'.repeat(64);
-    async function place(slug, item, table) {
+    async function place(slug, item, table, ownerCookie) {
       const path = '/menu/' + slug + '?table=' + table;
       const add = await post(path,{action:'add',item},guest);
       const cart = add.headersArray().find(header => header.name.toLowerCase() === 'set-cookie' && header.value.startsWith('cart_')).value.split(';')[0];
-      const placed = await post(path,{action:'checkout'},guest + '; ' + cart);
+      const tableCode = await activateTableCode(request, table, {base:app.url,headers:{Cookie:ownerCookie}});
+      const placed = await post(path,{action:'checkout',tableCode},guest + '; ' + cart);
       expect(placed.status()).toBe(303);
       return placed.headers().location.split('/').at(-1).split('?')[0];
     }
-    const spiceOrder = await place('spice-corner','paneer','WA-5');
-    const bengalOrder = await place('bengal-kitchen','dal','WA-5');
+    const spiceOrder = await place('spice-corner','paneer','WA-5',spice);
+    const bengalOrder = await place('bengal-kitchen','dal','WA-5',bengal);
     const event = () => db.prepare('SELECT * FROM scan_whatsapp_outbox WHERE reference=?').get(spiceOrder);
     expect((await wake()).status()).toBe(204);
     await expect.poll(() => event()?.attempts).toBe(1);
@@ -92,7 +94,7 @@ test('WhatsApp queues committed orders, retries across restart and sends one con
 
     const newOwner = await login('spice-corner');
     expect((await post('/owner/reception/bill/' + spiceOrder,{method:'cash',snapshot:spiceOrder},newOwner)).status()).toBe(303);
-    const pending = await place('spice-corner','rice','WA-6');
+    const pending = await place('spice-corner','rice','WA-6',newOwner);
     expect(db.prepare('SELECT paid_at FROM scan_orders WHERE id=?').get(pending).paid_at).toBeNull();
     const otherOwner = await login('bengal-kitchen');
     expect((await post('/owner/reception/bill/' + bengalOrder,{method:'card',snapshot:bengalOrder},otherOwner)).status()).toBe(303);

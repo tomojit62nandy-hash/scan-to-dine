@@ -24,6 +24,11 @@ Tokens restart daily per restaurant in Asia/Kolkata. Sales count payments
 recorded today. **Restaurant QR code** opens the general menu QR. Under
 **Table links and QR codes**, enter a table number to open a printable QR and
 its link, such as `/menu/spice-corner?table=7`. The table carries through to checkout.
+Guests can browse the menu and build a cart without a code. At **Table reception**,
+an owner or cashier activates a dine-in verification code for a table and shares
+it with seated guests. The code expires after 15 minutes. Activating another
+code for that table replaces the previous one. Guests enter it at checkout.
+Counter pickup needs no code.
 For phone scanning during development, connect the phone to the same Wi-Fi,
 set `HOST=0.0.0.0` and `SCAN_ORIGIN=http://<computer-LAN-IP>:3000`, then use
 the LAN address in the phone and desktop browsers.

@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import QR from 'qrcode';
 import { makePassword, startReleaseServer } from './fixtures/local-release-server.js';
+import { activateTableCode } from './fixtures/table-code.js';
 
 async function signIn(page, url, role, slug, password) {
   await page.goto(url + '/' + role + '/login');
@@ -84,6 +85,7 @@ test('mobile table QR leads through live kitchen, requests and exactly one cashi
     await dish.getByRole('button', {name:'Add to cart'}).click();
     await expect(guest.getByLabel('Table number')).toHaveValue(table);
     await expect(guest.getByLabel('Table number')).not.toBeEditable();
+    await guest.getByLabel('Dine-in verification code').fill(await activateTableCode(cashier.request, table, {base:app.url,role:'cashier'}));
     await guest.getByRole('button', {name:'Place guest order'}).click();
     await expect(guest.getByText('Estimated ready time')).toBeVisible();
     const order = new URL(guest.url()).pathname;
@@ -180,6 +182,8 @@ test('mobile table QR leads through live kitchen, requests and exactly one cashi
     await expect(cashier.locator('[data-payment-method]')).toHaveText(method);
     await guest.goto(app.url + '/menu/bengal-kitchen?table=PATIO-7');
     await guest.getByRole('button', {name:'Add to cart'}).click();
+    await signIn(other, app.url, 'owner', 'bengal-kitchen', password);
+    await guest.getByLabel('Dine-in verification code').fill(await activateTableCode(other.request, table, {base:app.url}));
     await guest.getByRole('button', {name:'Place guest order'}).click();
     await expect(guest.getByRole('link', {name:'Review us on Google'})).toHaveAttribute('href', bengalReview);
     await expect(guest.getByText('View UPI payment QR', {exact:true})).toHaveCount(0);
@@ -204,7 +208,8 @@ test('sold-out dishes cannot be added or ordered from an existing cart and can b
     const dish = guest.locator('.dish').filter({hasText:'Paneer Tikka'});
     await dish.getByRole('button', {name:'Add to cart'}).click();
     await card.getByRole('button', {name:'Mark sold out'}).click();
-    const rejected = await guest.request.post(menu, {form:{action:'checkout',table:'4'}});
+    const tableCode = await activateTableCode(owner.request, '4', {base:app.url});
+    const rejected = await guest.request.post(menu, {form:{action:'checkout',table:'4',tableCode}});
     expect(rejected.status()).toBe(409);
     await guest.reload();
     await expect(dish.getByText('Sold out', {exact:true})).toBeVisible();

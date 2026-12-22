@@ -39,6 +39,10 @@ const schema = [
     token INTEGER NOT NULL, status TEXT NOT NULL, paid_at TEXT, body TEXT NOT NULL,
     PRIMARY KEY (slug, id), UNIQUE (slug, date, token)
   )`,
+  `CREATE TABLE IF NOT EXISTS scan_table_codes (
+    slug TEXT NOT NULL REFERENCES scan_restaurants(slug), table_key TEXT NOT NULL,
+    code_digest TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (slug, table_key)
+  )`,
   `CREATE TABLE IF NOT EXISTS scan_staff_calls (
     id TEXT PRIMARY KEY, slug TEXT NOT NULL, table_key TEXT NOT NULL, order_id TEXT NOT NULL,
     request_types TEXT NOT NULL DEFAULT '["staff"]',
@@ -59,6 +63,8 @@ const schema = [
 const insertRestaurant = 'INSERT OR IGNORE INTO scan_restaurants (slug, name, salt, hash) VALUES (?, ?, ?, ?)';
 const insertMenu = 'INSERT OR IGNORE INTO scan_menu (slug, id, body, image) VALUES (?, ?, ?, ?)';
 const insertOrder = `INSERT INTO scan_orders (slug, id, guest, date, token, status, paid_at, body)`;
+const activeTableCode = `SELECT 1 FROM scan_table_codes
+  WHERE slug=? AND table_key=upper(?) AND code_digest=? AND expires_at>unixepoch()`;
 const feedbackExists = `EXISTS (
   SELECT 1 FROM scan_feedback f WHERE f.slug=o.slug AND f.order_id=o.id
 ) AS feedback_sent`;
@@ -242,15 +248,23 @@ export async function openStorage({production, databasePath, url, token, seed, e
     async photo(slug, id) {
       return (await query('SELECT image FROM scan_menu WHERE slug=? AND id=?', slug, id))[0]?.image;
     },
-    async addOrder(slug, {id, guest, date, status, ...body}, itemIds) {
+    activateTableCode: (slug, table, digest, seconds) => query(`INSERT INTO scan_table_codes
+      (slug, table_key, code_digest, expires_at) VALUES (?, upper(?), ?, unixepoch()+?)
+      ON CONFLICT (slug, table_key) DO UPDATE SET code_digest=excluded.code_digest, expires_at=excluded.expires_at`,
+    slug, table, digest, seconds),
+    async tableCodeIsActive(slug, table, digest) {
+      return (await query(activeTableCode, slug, table, digest)).length > 0;
+    },
+    async addOrder(slug, {id, guest, date, status, ...body}, itemIds, tableCodeDigest) {
       const rows = await query(`${insertOrder}
         SELECT ?, ?, ?, ?, (SELECT COALESCE(MAX(token), 0) + 1 FROM scan_orders WHERE slug=? AND date=?), ?, NULL, ?
-        WHERE NOT EXISTS (
+        WHERE (?='' OR EXISTS (${activeTableCode})) AND NOT EXISTS (
           SELECT 1 FROM json_each(?) i WHERE NOT EXISTS (
             SELECT 1 FROM scan_menu m WHERE m.slug=? AND m.id=i.value
               AND json_extract(m.body, '$.active')=1 AND NOT COALESCE(json_extract(m.body, '$.soldOut'), 0)
           )
-        ) RETURNING id`, slug, id, guest, date, slug, date, status, JSON.stringify(body), JSON.stringify(itemIds), slug);
+        ) RETURNING id`, slug, id, guest, date, slug, date, status, JSON.stringify(body),
+      body.table, slug, body.table, tableCodeDigest, JSON.stringify(itemIds), slug);
       return rows.length > 0;
     },
     async settleBill(slug, anchorId, snapshot, payment) {

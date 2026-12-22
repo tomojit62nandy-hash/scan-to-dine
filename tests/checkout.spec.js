@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import QR from 'qrcode';
+import { fillTableCode } from './fixtures/table-code.js';
 
 test.describe.configure({ mode: 'default' });
 
@@ -9,6 +10,7 @@ test('guest table order shows a token and the correct itemized total', async ({ 
   const dish = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Paneer Tikka' }) });
   await dish.getByRole('button', { name: 'Add to cart' }).click();
   await page.getByLabel('Table number').fill('7');
+  await fillTableCode(page, 'spice-corner', '7');
   await page.getByRole('button', { name: 'Place guest order' }).click();
   await expect(page.getByRole('heading', { name: 'Order confirmed' })).toBeVisible();
   await expect(page.getByTestId('order-token')).toHaveText('001');
@@ -27,6 +29,7 @@ test('Bengal Kitchen owner sees their own orders and cannot see Spice Corner ord
     await page.locator('article').filter({ has: page.getByRole('heading', { name: dish, exact: true }) })
       .getByRole('button', { name: 'Add to cart' }).click();
     await page.getByLabel('Table number').fill(table);
+    await fillTableCode(page, restaurant, table);
     await page.getByRole('button', { name: 'Place guest order' }).click();
     await expect(page.getByRole('heading', { name: 'Order confirmed' })).toBeVisible();
     await expect(page.getByText('Table number ' + table, { exact: false })).toBeVisible();
@@ -60,6 +63,7 @@ async function placeOrder(page, restaurant, dish, table) {
   const card = page.locator('.dish').filter({has: page.getByRole('heading', {name: dish, exact: true})});
   await card.getByRole('button', {name: 'Add to cart'}).click();
   await page.getByLabel('Table number').fill(table);
+  await fillTableCode(page, restaurant, table);
   await page.getByRole('button', {name: 'Place guest order'}).click();
   await expect(page.getByRole('heading', {name: 'Order confirmed'})).toBeVisible();
   return new URL(page.url()).pathname + '/feedback';
@@ -167,6 +171,7 @@ test('GST settings are opt-in and each bill keeps its original tax treatment', a
     await card.getByRole('button', {name: 'Add to cart'}).click();
     await expectBill(page, bill);
     await page.getByLabel('Table number').fill(table);
+    await fillTableCode(page, slug, table);
     await page.getByRole('button', {name: 'Place guest order'}).click();
     await expect(page.getByRole('heading', {name: 'Order confirmed'})).toBeVisible();
     await expectBill(page, bill);

@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { calculateBill, percentageBasisPoints } from './billing.js';
 import { billSnapshot, orderBill, paymentMethods, receiptPayment, receptionBills } from './payments.js';
@@ -295,6 +295,17 @@ const gstinPattern = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[A-Z0-9]$/;
 const minutesInput = 'min="1" max="240" step="1" required';
 const liveOrdersScript = '<script defer src="/live-orders.js"></script>';
 const tableNumber = /^[a-zA-Z0-9-]{1,12}$/;
+const tableCodeMinutes = 15;
+const tableCodeLabels = [
+  ['Dine-in verification code','Ask staff for the code for your table. Counter pickup needs no code.',
+    'Ask staff for a current verification code for this table, then try again.'],
+  ['টেবিল যাচাই কোড','আপনার টেবিলের কোডের জন্য কর্মীদের বলুন। কাউন্টার থেকে খাবার নিলে কোড লাগবে না।',
+    'এই টেবিলের বর্তমান যাচাই কোড কর্মীদের কাছ থেকে নিয়ে আবার চেষ্টা করুন।'],
+  ['टेबल सत्यापन कोड','अपनी टेबल का कोड स्टाफ़ से लें। काउंटर पिकअप के लिए कोड की ज़रूरत नहीं है।',
+    'इस टेबल का मौजूदा सत्यापन कोड स्टाफ़ से लें और फिर से कोशिश करें।'],
+];
+const tableCodeDigest = (slug, table, code) => createHash('sha256')
+  .update(JSON.stringify([slug, table.toUpperCase(), code.replace('-', '').toUpperCase()])).digest('hex');
 const requestLabels = [
   {staff:'Call staff', bill:'Request bill', water:'More water'},
   {staff:'কর্মী ডাকুন', bill:'বিল চাই', water:'আরও জল চাই'},
@@ -421,6 +432,17 @@ const billChangedMessage = 'The bill changed. Review the amount and verify any p
 
 async function serveReception(req, res, path, data, slug, role) {
   const prefix = '/' + role + '/reception';
+  if (path === prefix + '/table-code' && req.method === 'POST') {
+    const table = (data.get('table') || '').trim();
+    if (!tableNumber.test(table)) {
+      return page(res,'Invalid table','<h1>Enter a valid table number</h1><a href="' + prefix + '">Table reception</a>','en',400);
+    }
+    const code = randomBytes(5).toString('hex').toUpperCase();
+    await store.activateTableCode(slug, table, tableCodeDigest(slug, table, code), tableCodeMinutes * 60);
+    return page(res,'Dine-in code','<h1>Dine-in code for table ' + esc(table) + '</h1><p><strong data-testid="table-code">' +
+      code.slice(0,5) + '-' + code.slice(5) + '</strong></p><p>Share it with guests seated at this table. It expires in ' +
+      tableCodeMinutes + ' minutes.</p><a href="' + prefix + '">Table reception</a>');
+  }
   if (path === prefix + '/payment-qr' && ['GET','HEAD'].includes(req.method)) {
     const {upiQr} = await store.paymentSettings(slug);
     const image = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(upiQr);
@@ -437,8 +459,11 @@ async function serveReception(req, res, path, data, slug, role) {
   if (!id) {
     const restaurant = await store.restaurant(slug);
     const exit = role === 'owner' ? '<p><a href="/owner">Owner dashboard</a></p>' : form('/cashier/logout', button('Sign out'));
+    const codes = '<section class="card"><h2>Dine-in verification</h2><p>Activate a code for guests seated at a table. ' +
+      'A new code replaces the previous one for that table.</p>' + form(prefix + '/table-code',
+        '<label>Table number' + input('table','','text','maxlength="12" required') + '</label>' + button('Activate table code')) + '</section>';
     return page(res,'Table reception','<h1>Table reception</h1><p>' + esc(restaurant.name) + '</p>' +
-      exit + '<section aria-label="Table bills">' + receptionList(bills,prefix) + '</section>');
+      exit + codes + '<section aria-label="Table bills">' + receptionList(bills,prefix) + '</section>');
   }
   const findBill = () => bills.find(bill => bill.orders.some(order => order.id === id));
   let bill = findBill();
@@ -1023,6 +1048,8 @@ async function serve(req,res) {
   const lines=()=>menuItems.filter(i=>Number.isInteger(cart?.[i.id]) && cart[i.id]>0 && cart[i.id]<=30).map(i=>({...i,qty:cart[i.id]}));
   const unavailable = i => !i.active || i.soldOut;
   const soldOutLabel = ['Sold out','শেষ হয়ে গেছে','बिक चुका है'][locale];
+  const [codeLabel, codeHint, codeError] = tableCodeLabels[locale];
+  let rejectedTable = '';
   if (req.method==='POST' && !view) {
     const item=menuItems.find(i=>i.id===data.get('item'));
     const action=data.get('action');
@@ -1041,14 +1068,20 @@ async function serve(req,res) {
       const bill = calculateBill(items, restaurant.gst);
       const order={id:secret(),guest,date,table:counter?'':table,lines:items.map(({names,price,qty})=>({names,price,qty})),
         bill,total:bill.total,status:'Received',createdAt:now.toISOString(),estimatedReadyAt:estimateFromNow(restaurant.prepMinutes, now)};
-      if (!await store.addOrder(slug, order, items.map(i=>i.id))) {
+      const code = (data.get('tableCode') || '').trim();
+      const digest = /^[a-f0-9]{5}-?[a-f0-9]{5}$/i.test(code) ? tableCodeDigest(slug, table, code) : null;
+      if ((counter || digest) && await store.addOrder(slug, order, items.map(i=>i.id), digest)) {
+        whatsapp?.kick();
+        cookie(res,'cart_'+slug,'e30',false,secureCookies);
+        return redirect(res,base+'/order/'+order.id+query);
+      }
+      if (counter || (digest && await store.tableCodeIsActive(slug, table, digest))) {
         return page(res,l[1],h+'<p>An item is unavailable. Remove it from the cart to place your order.</p>'+link(base,l[11]),lang,409);
       }
-      whatsapp?.kick();
-      cookie(res,'cart_'+slug,'e30',false,secureCookies);
-      return redirect(res,base+'/order/'+order.id+query);
+      rejectedTable = table;
+    } else {
+      return redirect(res,base+query+(action==='remove'?'#cart':action==='add'?'#'+item?.category:''));
     }
-    return redirect(res,base+query+(action==='remove'?'#cart':action==='add'?'#'+item?.category:''));
   }
   if (view==='history') {
     const orders=await store.guestOrders(slug, guest);
@@ -1105,10 +1138,13 @@ async function serve(req,res) {
   const count=items.reduce((sum,i)=>sum+i.qty,0);
   const service = linkedTable
     ? '<label>'+l[3]+input('table',linkedTable,'text','readonly')+'</label>'
-    : '<select name="service" aria-label="'+l[13]+'"><option value="table">'+l[13]+'</option><option value="counter">'+l[12]+'</option></select><label>'+l[3]+input('table','','text','maxlength="12"')+'</label>';
+    : '<select name="service" aria-label="'+l[13]+'"><option value="table">'+l[13]+'</option><option value="counter">'+l[12]+'</option></select><label>'+l[3]+input('table',rejectedTable,'text','maxlength="12"')+'</label>';
+  const tableVerification = (rejectedTable ? '<p role="alert">'+codeError+'</p>' : '') +
+    '<label>'+codeLabel+input('tableCode','','text','maxlength="11" autocomplete="off" autocapitalize="characters" spellcheck="false"'+
+      (rejectedTable?' autofocus':''))+'</label><p>'+codeHint+'</p>';
   return page(res,l[0],hero+'<nav class="categories">'+groups.map(g=>'<a href="#'+g.id+'">'+g.title+'</a>').join('')+'</nav><a class="mobile-cart" href="#cart">'+l[1]+' · '+count+'</a><div class="layout"><div>'+menu+'</div><section id="cart" class="card cart"><h2>'+l[1]+'</h2>'+
     (items.length?items.map(i=>form(base+query,'<p>'+name(i)+' × '+i.qty+' · '+currency(i.qty*i.price)+(unavailable(i)?' · '+soldOutLabel:'')+'</p>'+input('item',i.id,'hidden')+'<button name="action" value="remove" aria-label="Remove one '+name(i)+'">−</button>')).join('')+
-    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8])+form(base+query,service+'<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>',lang);
+    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8])+form(base+query,service+tableVerification+'<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>',lang,rejectedTable?403:200);
 }
 const server = http.createServer((req,res)=>serve(req,res).catch(error=>{
   console.error(error);

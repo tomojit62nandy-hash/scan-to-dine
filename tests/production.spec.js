@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { expect, test as baseTest } from '@playwright/test';
 import QR from 'qrcode';
+import { activateTableCode } from './fixtures/table-code.js';
 
 const entrypoint = fileURLToPath(new URL('../server.js', import.meta.url));
 const transport = new URL('./fixtures/turso-fetch.js', import.meta.url).href;
@@ -153,12 +154,14 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
   let server = await startServer(testInfo.outputDir, env);
   try {
     const guest = cookieHeader(await request.get(server.url + menu), 'guest');
+    const owner = cookieHeader(await login(request, server, 'spice-corner', spicePassword, origin), 'owner', true);
+    const issueTableCode = table => activateTableCode(request, table, {base:server.url,headers:{Cookie:owner,Origin:origin}});
     const added = await request.post(server.url + menu, {
       form: { action: 'add', item: 'paneer' }, headers: { Cookie: guest }, maxRedirects: 0,
     });
     const cart = cookieHeader(added, 'cart_spice-corner');
     const checkout = await request.post(server.url + menu, {
-      form: { action: 'checkout', table: 'P-17' }, headers: { Cookie: `${guest}; ${cart}` }, maxRedirects: 0,
+      form: { action: 'checkout', table: 'P-17', tableCode:await issueTableCode('P-17') }, headers: { Cookie: `${guest}; ${cart}` }, maxRedirects: 0,
     });
     expect(checkout.status()).toBe(303);
     const orderPath = checkout.headers().location;
@@ -170,7 +173,7 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
 
     const otherOrders = await Promise.all(['P-18', 'P-19'].map(async table => {
       const placed = await request.post(server.url + menu, {
-        form: { action: 'checkout', table }, headers: { Cookie: `${guest}; ${cart}` }, maxRedirects: 0,
+        form: { action: 'checkout', table, tableCode:await issueTableCode(table) }, headers: { Cookie: `${guest}; ${cart}` }, maxRedirects: 0,
       });
       expect(placed.status()).toBe(303);
       const path = placed.headers().location;
@@ -179,7 +182,6 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
     }));
     expect(otherOrders.map(order => order.token).sort()).toEqual(['002', '003']);
 
-    const owner = cookieHeader(await login(request, server, 'spice-corner', spicePassword, origin), 'owner', true);
     const description = 'A neighbourhood kitchen for family meals.';
     const profile = await request.post(server.url + '/owner/description', {
       form: {description, slug: 'bengal-kitchen'}, headers: {Cookie: owner, Origin: origin}, maxRedirects: 0,
@@ -246,7 +248,7 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
       form: {username:'spice-corner', password:kitchenPassword}, headers: {Origin: origin}, maxRedirects: 0,
     });
     const taxed = await request.post(server.url + menu, {
-      form: {action: 'checkout', table: 'GST-17'}, headers: {Cookie: `${guest}; ${cart}`}, maxRedirects: 0,
+      form: {action: 'checkout', table: 'GST-17', tableCode:await issueTableCode('GST-17')}, headers: {Cookie: `${guest}; ${cart}`}, maxRedirects: 0,
     });
     expect(taxed.status()).toBe(303);
     expect((await saveGst({...gstSettings, gstMode: 'inclusive'})).status()).toBe(303);
