@@ -187,15 +187,17 @@ export async function openStorage({production, databasePath, url, token, seed, e
         COALESCE(l.address, '') AS address, COALESCE(l.landmark, '') AS landmark, COALESCE(l.maps_url, '') AS mapsUrl,
         COALESCE(g.gstin, '') AS gstin, COALESCE(g.enabled, 0) AS gst_enabled,
         COALESCE(g.rate_basis_points, 0) AS gst_rate, COALESCE(g.inclusive, 0) AS gst_inclusive,
-        COALESCE(k.prep_minutes, ?) AS prep_minutes, COALESCE(v.review_url, '') AS reviewUrl
+        COALESCE(k.prep_minutes, ?) AS prep_minutes, k.hash IS NOT NULL AS kitchen_enabled,
+        COALESCE(v.review_url, '') AS reviewUrl
         FROM scan_restaurants r LEFT JOIN scan_restaurant_details d ON d.slug=r.slug
         LEFT JOIN scan_restaurant_locations l ON l.slug=r.slug
         LEFT JOIN scan_restaurant_gst g ON g.slug=r.slug
         LEFT JOIN scan_kitchen_settings k ON k.slug=r.slug
         LEFT JOIN scan_restaurant_reviews v ON v.slug=r.slug WHERE r.slug=?`, defaultPrepMinutes, slug);
       if (!row) return;
-      const {gstin, gst_enabled, gst_rate, gst_inclusive, prep_minutes, ...restaurant} = row;
-      return {...restaurant, prepMinutes: Number(prep_minutes), gst: {gstin, enabled: Number(gst_enabled) === 1,
+      const {gstin, gst_enabled, gst_rate, gst_inclusive, prep_minutes, kitchen_enabled, ...restaurant} = row;
+      return {...restaurant, kitchenEnabled: Number(kitchen_enabled) === 1,
+        prepMinutes: Number(prep_minutes), gst: {gstin, enabled: Number(gst_enabled) === 1,
         rateBasisPoints: Number(gst_rate), inclusive: Number(gst_inclusive) === 1}};
     },
     setLocalPassword: (slug, salt, hash) => query('UPDATE scan_restaurants SET salt=?, hash=? WHERE slug=?', salt, hash, slug),
@@ -217,9 +219,10 @@ export async function openStorage({production, databasePath, url, token, seed, e
     async kitchenCredentials(slug) {
       return (await query('SELECT slug, salt, hash FROM scan_kitchen_settings WHERE slug=? AND hash IS NOT NULL', slug))[0];
     },
+    disableKitchen: slug => query('UPDATE scan_kitchen_settings SET salt=NULL, hash=NULL WHERE slug=?', slug),
     async paymentSettings(slug) {
-      const [row] = await query('SELECT upi_qr FROM scan_payment_settings WHERE slug=?', slug);
-      return {upiQr: row?.upi_qr || ''};
+      const [row] = await query('SELECT upi_qr, cashier_hash IS NOT NULL AS cashier_enabled FROM scan_payment_settings WHERE slug=?', slug);
+      return {upiQr: row?.upi_qr || '', cashierEnabled: Number(row?.cashier_enabled) === 1};
     },
     async cashierCredentials(slug) {
       return (await query(`SELECT slug, cashier_salt AS salt, cashier_hash AS hash FROM scan_payment_settings
@@ -230,6 +233,7 @@ export async function openStorage({production, databasePath, url, token, seed, e
       ON CONFLICT (slug) DO UPDATE SET upi_qr=COALESCE(?, scan_payment_settings.upi_qr),
       cashier_salt=COALESCE(excluded.cashier_salt, scan_payment_settings.cashier_salt),
       cashier_hash=COALESCE(excluded.cashier_hash, scan_payment_settings.cashier_hash)`, slug, qr, salt, hash, qr),
+    disableCashier: slug => query('UPDATE scan_payment_settings SET cashier_salt=NULL, cashier_hash=NULL WHERE slug=?', slug),
     async menu(slug) {
       return (await query('SELECT body FROM scan_menu WHERE slug=? ORDER BY rowid', slug)).map(({body}) => JSON.parse(body));
     },
@@ -294,13 +298,13 @@ export async function openStorage({production, databasePath, url, token, seed, e
     async callStaff(slug, orderId, guest, alertId, type) {
       const [call] = await query(`INSERT INTO scan_staff_calls (id, slug, table_key, order_id, request_types)
         SELECT ?, slug, upper(trim(json_extract(body, '$.table'))), id, json_array(?) FROM scan_orders
-        WHERE slug=? AND id=? AND guest=? AND (status IN ('Received', 'Preparing', 'Ready')
-          OR (?='bill' AND status='Served' AND paid_at IS NULL))
+        WHERE slug=? AND id=? AND guest=? AND (?<>'bill' OR paid_at IS NULL)
+          AND (status IN ('Received', 'Preparing', 'Ready') OR (?='bill' AND status='Served'))
           AND length(trim(json_extract(body, '$.table'))) > 0
         ON CONFLICT (slug, table_key) DO UPDATE SET request_types=CASE WHEN EXISTS (
           SELECT 1 FROM json_each(scan_staff_calls.request_types) WHERE value=?
         ) THEN scan_staff_calls.request_types ELSE json_insert(scan_staff_calls.request_types, '$[#]', ?) END
-        RETURNING id`, alertId, type, slug, orderId, guest, type, type, type);
+        RETURNING id`, alertId, type, slug, orderId, guest, type, type, type, type);
       return Boolean(call);
     },
     staffAlerts: slug => query(`SELECT c.id, c.request_types, o.token, json_extract(o.body, '$.table') AS table_number
@@ -324,12 +328,12 @@ export async function openStorage({production, databasePath, url, token, seed, e
       return orders.map(row => ({id: row.id, date: row.date, token: String(row.token).padStart(3, '0'),
         status: row.status, table: row.table_number, lines: JSON.parse(row.lines), estimatedReadyAt: row.estimated_ready_at}));
     },
-    async setKitchenStatus(slug, id, status, now) {
+    async setOrderStatus(slug, id, status, now, owner = false) {
       const [changed] = await query(`UPDATE scan_orders SET status=?,
         body=CASE WHEN ?='Ready' THEN json_set(body, '$.readyAt', COALESCE(json_extract(body, '$.readyAt'), ?)) ELSE body END
         WHERE slug=? AND id=? AND (
-          status=? OR (?='Served' AND status='Ready') OR (?<>'Served' AND status IN ('Received', 'Preparing'))
-        ) RETURNING id`, status, status, now, slug, id, status, status, status);
+          status=? OR (?='Served' AND status='Ready') OR ((?<>'Served' OR ?=1) AND status IN ('Received', 'Preparing'))
+        ) RETURNING id`, status, status, now, slug, id, status, status, status, Number(owner));
       return Boolean(changed);
     },
     async setKitchenEstimate(slug, id, readyAt) {
@@ -343,6 +347,12 @@ export async function openStorage({production, databasePath, url, token, seed, e
     async guestOrder(slug, guest, id) {
       const [row] = await query(selectGuestOrders + ' WHERE o.slug=? AND o.guest=? AND o.id=?', slug, guest, id);
       return row && orderFromRow(row);
+    },
+    async setPaymentLocation(slug, guest, id, location) {
+      const [updated] = await query(`UPDATE scan_orders SET body=json_set(body, '$.paymentLocation', ?)
+        WHERE slug=? AND guest=? AND id=? AND paid_at IS NULL
+          AND length(trim(json_extract(body, '$.table'))) > 0 RETURNING id`, location, slug, guest, id);
+      return Boolean(updated);
     },
     async guestProgress(slug, guest, id) {
       const args = id ? [slug, guest, id] : [slug, guest];

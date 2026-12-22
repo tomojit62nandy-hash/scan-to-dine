@@ -133,10 +133,25 @@ if (guest) {
 
 const settlement = document.querySelector('[data-settlement]');
 if (settlement) {
+  const billUrl = new URL(settlement.dataset.reopenUrl, window.location.href);
   const confirm = settlement.querySelector('button');
   const options = settlement.querySelector('fieldset');
   const error = settlement.querySelector('[data-settlement-error]');
   const reopen = settlement.querySelector('[data-settlement-reopen]');
+
+  function openBill() {
+    if (billUrl.pathname === window.location.pathname && billUrl.search === window.location.search) {
+      window.location.reload();
+    } else {
+      window.location.replace(billUrl.href);
+    }
+  }
+
+  reopen.querySelector('a').addEventListener('click', event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openBill();
+  });
 
   settlement.addEventListener('submit', async event => {
     event.preventDefault();
@@ -153,13 +168,12 @@ if (settlement) {
         method: 'POST', body, headers: {Accept:'application/json'}, redirect: 'error', signal: AbortSignal.timeout(15000),
       });
       if (response.status === 204) {
-        window.location.replace(settlement.action);
+        openBill();
         return;
       }
       if (response.status === 409) {
-        const refreshed = new URL(settlement.action);
-        refreshed.searchParams.set('review','changed');
-        window.location.replace(refreshed.href);
+        billUrl.searchParams.set('review','changed');
+        openBill();
         return;
       }
       if (response.status !== 400) throw new Error('Confirmation status unavailable');
@@ -172,6 +186,30 @@ if (settlement) {
       error.textContent = 'Confirmation status is unknown. Reopen the bill to check the saved payment. If it shows Unpaid, verify the original payment before confirming.';
       error.hidden = false;
       reopen.hidden = false;
+    }
+  });
+}
+
+const activation = document.querySelector('[data-activate-table-code]');
+if (activation) {
+  const activate = activation.querySelector('button');
+  const result = document.querySelector('[data-table-code-result]');
+  activation.addEventListener('submit', async event => {
+    event.preventDefault();
+    const body = new URLSearchParams(new FormData(activation));
+    body.set('inline','yes');
+    activate.disabled = true;
+    result.textContent = '';
+    try {
+      const response = await fetch(activation.action, {
+        method:'POST', body, headers:{Accept:'text/html'}, redirect:'error', signal:AbortSignal.timeout(10000),
+      });
+      if (!response.ok) throw new Error('Table code unavailable');
+      result.innerHTML = await response.text();
+    } catch {
+      result.textContent = 'Could not display a table code. Activate a new code before sharing it.';
+    } finally {
+      activate.disabled = false;
     }
   });
 }

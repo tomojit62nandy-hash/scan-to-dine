@@ -65,6 +65,16 @@
 .kitchen-order form + form { border-top: 1px solid #dbcfb9; margin-top: .55rem; }
 .order-progress { margin: .45rem 0; }
 .order-progress time { font-weight: 650; }
+.counter-order-state { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.counter-order-state div { display: flex; gap: .4rem; }
+.counter-order-state dt { font-weight: 700; }
+.counter-order-state dd { margin: 0; }
+[data-table-code-result] strong[data-testid="table-code"] { font: 700 1.5rem ui-monospace,monospace; }
+.guest-payment-location { margin: .75rem 0; padding: .55rem .75rem; border: 1px solid #dbcfb9; border-radius: .65rem; }
+.guest-payment-location legend, .payment-location { font-weight: 700; }
+.guest-payment-location button[aria-pressed="true"] { background: var(--pine); }
+.demo-table-grid { list-style: none; padding: 0; }
+.demo-table-grid li { display: grid; gap: .3rem; padding: .65rem; border: 1px solid #dbcfb9; border-radius: .5rem; }
 .order-history-entry [hidden] { display: none; }
 .staff-call { margin: .75rem 0; }
 .staff-call p, .staff-alert p { margin: .25rem 0; }

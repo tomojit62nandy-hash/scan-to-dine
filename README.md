@@ -24,21 +24,44 @@ Tokens restart daily per restaurant in Asia/Kolkata. Sales count payments
 recorded today. **Restaurant QR code** opens the general menu QR. Under
 **Table links and QR codes**, enter a table number to open a printable QR and
 its link, such as `/menu/spice-corner?table=7`. The table carries through to checkout.
-Guests can browse the menu and build a cart without a code. At **Table reception**,
-an owner or cashier activates a dine-in verification code for a table and shares
-it with seated guests. The code expires after 15 minutes. Activating another
+Guests can browse the menu and build a cart without a code. The owner can
+activate a dine-in code on the **Owner counter**. Cashiers do this in **Table
+reception**. Share the code with seated guests. It expires after 15 minutes. Activating another
 code for that table replaces the previous one. Guests enter it at checkout.
 Counter pickup needs no code.
 For phone scanning during development, connect the phone to the same Wi-Fi,
 set `HOST=0.0.0.0` and `SCAN_ORIGIN=http://<computer-LAN-IP>:3000`, then use
 the LAN address in the phone and desktop browsers.
 
-Set a kitchen password and preparation time in **Kitchen settings**. Set a
-cashier password and optionally upload a merchant UPI QR in **Payment settings**.
-Kitchen and cashier staff use the restaurant slug at `/kitchen/login` and
-`/cashier/login` with their respective passwords. Owners can reach **Table
-reception** from `/owner`. Guests can reopen the itemized bill using the order
-token link in **My orders**.
+The **Owner counter** at `/owner` shows live orders, staff requests, and daily
+sales. Each order shows the table, token, items, quantities, service status, and
+payment status. Select **Settle bill** on an order to review and confirm payment
+on the counter dashboard at any service stage. **Preparing**, **Ready**, and
+**Served** updates are optional. **Guest preview** opens the public menu in a
+separate tab. Menu management and settings use the same Owner session.
+
+Optional Kitchen access is set in **Kitchen settings**. Kitchen staff can view
+and update their restaurant's orders at `/kitchen/login`. Optional Cashier access
+is set in **Payment settings** along with the merchant UPI QR. Cashiers use
+`/cashier/login` to activate codes, review bills, and record payments for their
+restaurant. Only the owner can see daily sales, edit the menu or settings, and
+set or disable staff passwords. Disabling a role signs out its current sessions.
+Guests can reopen the itemized bill using the order token link in **My orders**.
+On an unpaid dine-in order they can choose **Pay at table** or **Pay at counter**.
+The order and the staff bill show the selected location. The restaurant's
+configured UPI QR is available for payment at the table. An owner or cashier
+still confirms receipt before the bill shows Paid.
+
+### 10-table local demo
+
+Start a local instance with `SCAN_DEMO_PASSWORD` and sign in as `spice-corner`
+or `bengal-kitchen`. **10-table demo** on the Owner counter opens the public
+menu and printable QR for tables 1–10 of the signed-in restaurant. For a
+walkthrough, use table 10. Activate its code from the Owner counter, open its
+menu, place a guest order, choose where to pay, and record a simulated payment
+back at the counter. Use a separate `SCAN_DB` file or `:memory:` so the demo
+starts with sample menus and no orders. The demo section is unavailable in
+production.
 
 ## Render Free deployment
 

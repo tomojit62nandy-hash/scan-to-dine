@@ -80,8 +80,8 @@ async function signIn(page, slug) {
 async function serveOrder(page, table) {
   const order = page.locator('article').filter({has: page.getByRole('heading', {name: new RegExp(` · Table ${table}$`)})});
   for (const status of ['Preparing', 'Ready', 'Served']) {
-    await order.getByRole('button', {name: 'Advance status'}).click();
-    await expect(order.locator('p').first()).toContainText(` · ${status} · `);
+    await order.getByRole('button', {name: 'Mark ' + status.toLowerCase()}).click();
+    await expect(order.locator('.counter-order-state')).toContainText(status);
   }
 }
 
@@ -326,7 +326,7 @@ test('kitchen staff see live restaurant orders and guests see status and ready-t
     const ownerOrder = owner.locator('article').filter({has:owner.getByRole('heading',{name:/ · Table KIT-SP$/})});
     await expect(ownerOrder.getByRole('link',{name:'Settle bill'})).toBeVisible();
     await expect(owner.getByText('Unauthorised edit')).toHaveCount(0);
-    await ownerOrder.getByRole('button',{name:'Advance status'}).click();
+    await ownerOrder.getByRole('button',{name:'Mark served'}).click();
     await expect(history.getByRole('button',{name:'Leave feedback'})).toBeVisible(timeout);
   } finally {
     await Promise.all([owner.close(), kitchen.close(), otherGuest.close()]);

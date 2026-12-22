@@ -155,6 +155,8 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
   try {
     const guest = cookieHeader(await request.get(server.url + menu), 'guest');
     const owner = cookieHeader(await login(request, server, 'spice-corner', spicePassword, origin), 'owner', true);
+    const productionDashboard = await request.get(server.url + '/owner', {headers:{Cookie:owner}});
+    expect(await productionDashboard.text()).not.toContain('10-table demo');
     const issueTableCode = table => activateTableCode(request, table, {base:server.url,headers:{Cookie:owner,Origin:origin}});
     const added = await request.post(server.url + menu, {
       form: { action: 'add', item: 'paneer' }, headers: { Cookie: guest }, maxRedirects: 0,
@@ -255,6 +257,9 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
 
     const taxedPath = new URL(taxed.headers().location, server.url).pathname;
     const taxedId = taxedPath.split('/').at(-1);
+    expect((await request.post(server.url + taxedPath + '/payment-location', {
+      form:{location:'counter'},headers:{Cookie:guest,Origin:origin},maxRedirects:0,
+    })).status()).toBe(303);
     const kitchen = cookieHeader(await kitchenLogin(), 'kitchen', true);
     for (const [action, minutes] of [['preparing',''],['estimate','9']]) {
       const updated = await request.post(server.url + '/kitchen/order', {
@@ -281,6 +286,7 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
     expect(await order.text()).toContain('data-payment-method>Cash');
     expect(await order.text()).toContain(reviewLink);
     const taxedBill = await request.get(server.url + taxed.headers().location, {headers: {Cookie: guest}});
+    expect(await taxedBill.text()).toContain('value="counter" aria-pressed="true"');
     expect(await taxedBill.text()).toContain('GST (5%, added)');
     expect(await taxedBill.text()).toContain('data-testid="bill-total">₹231.00');
     const cartWithUpdatedGst = await request.get(server.url + menu, {headers: {Cookie: `${guest}; ${cart}`}});

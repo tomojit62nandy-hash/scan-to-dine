@@ -64,7 +64,7 @@ test('mobile table QR leads through live kitchen, requests and exactly one cashi
     await guest.goto(restaurantLink);
     await expect(guest.getByRole('heading', {name:'Spice Corner'})).toBeVisible();
     await expect(guest.locator('.hero')).not.toContainText('Table number');
-    await owner.getByLabel('Table number', {exact:true}).fill(table);
+    await owner.getByRole('region', {name:'Table links and QR codes'}).getByLabel('Table number').fill(table);
     await owner.getByRole('button', {name:'Open table QR'}).click();
     const menuLink = app.url + '/menu/spice-corner?table=' + table;
     await expect(owner.getByRole('link', {name:menuLink})).toHaveAttribute('href', menuLink);

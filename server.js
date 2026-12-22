@@ -211,6 +211,17 @@ const paymentLabels = [
   {paid:'পরিশোধিত', unpaid:'অপরিশোধিত', method:'পরিশোধের পদ্ধতি', amount:'প্রাপ্ত অর্থ', time:'প্রাপ্তির সময়', previous:'পুরনো পরিশোধের রেকর্ড'},
   {paid:'भुगतान हुआ', unpaid:'भुगतान बाकी', method:'भुगतान का तरीका', amount:'प्राप्त राशि', time:'प्राप्ति का समय', previous:'पुराना भुगतान रिकॉर्ड'},
 ];
+const paymentLocationLabels = [
+  {title:'Where would you like to pay?', table:'Pay at table', counter:'Pay at counter',
+    tableHelp:'Staff can see your choice. Ask them to help you pay at your table.',
+    counterHelp:'Take your table number and order token to the counter.'},
+  {title:'কোথায় মূল্য পরিশোধ করবেন?', table:'টেবিলে পরিশোধ করুন', counter:'কাউন্টারে পরিশোধ করুন',
+    tableHelp:'কর্মীরা আপনার পছন্দ দেখতে পাবেন। টেবিলে মূল্য পরিশোধ করতে তাঁদের সাহায্য নিন।',
+    counterHelp:'টেবিল নম্বর ও অর্ডার টোকেন নিয়ে কাউন্টারে যান।'},
+  {title:'आप कहाँ भुगतान करना चाहेंगे?', table:'टेबल पर भुगतान करें', counter:'काउंटर पर भुगतान करें',
+    tableHelp:'स्टाफ़ आपकी पसंद देख सकता है। टेबल पर भुगतान के लिए उनकी मदद लें।',
+    counterHelp:'अपना टेबल नंबर और ऑर्डर टोकन लेकर काउंटर पर जाएँ।'},
+];
 const feedbackLabels = [
   {leave:'Leave feedback', food:'Food quality', experience:'Overall restaurant experience', comment:'Comment (optional)',
     submit:'Submit feedback', submitted:'Feedback submitted', unavailable:'Feedback opens after the order is served.',
@@ -248,7 +259,7 @@ function activeTableOrder(order) {
 }
 
 function availableRequests(order) {
-  if (activeTableOrder(order)) return ['staff', 'bill', 'water'];
+  if (activeTableOrder(order)) return order.paidAt ? ['staff', 'water'] : ['staff', 'bill', 'water'];
   return order.table && order.status === 'Served' && !order.paidAt ? ['bill'] : [];
 }
 
@@ -294,6 +305,7 @@ const feedbackCommentLimit = 1000;
 const gstinPattern = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[A-Z0-9]$/;
 const minutesInput = 'min="1" max="240" step="1" required';
 const liveOrdersScript = '<script defer src="/live-orders.js"></script>';
+const serviceStatuses = {preparing:'Preparing', ready:'Ready', served:'Served'};
 const tableNumber = /^[a-zA-Z0-9-]{1,12}$/;
 const tableCodeMinutes = 15;
 const tableCodeLabels = [
@@ -338,17 +350,39 @@ function ownerOverview(orders) {
   const busy = new Set(orders.filter(o => o.date === today && availableRequests(o).length).map(o => o.table.trim().toUpperCase()));
   const prepTimes = orders.map(o => Date.parse(o.readyAt) - Date.parse(o.createdAt)).filter(ms => Number.isFinite(ms) && ms >= 0);
   const average = prepTimes.length ? (prepTimes.reduce((sum, ms) => sum + ms, 0) / prepTimes.length / 60000).toFixed(1) + ' min' : 'No completed preparation times yet';
-  const queue = orders.map(o => '<article class="card"><h3>Token ' + o.token + ' · ' + esc(o.table ? 'Table ' + o.table : 'Counter') +
-    '</h3><p>' + esc(o.date) + ' · ' + esc(o.status) + ' · ' + currency(o.total) + '</p><ul>' +
+  const queue = [...orders].reverse().map(o => '<article class="card"><h3>Token ' + o.token + ' · ' + esc(o.table ? 'Table ' + o.table : 'Counter pickup') +
+    '</h3><p>' + esc(o.date) + ' · ' + currency(o.total) + '</p><dl class="counter-order-state"><div><dt>Service</dt><dd>' + esc(o.status) +
+    '</dd></div><div><dt>Payment</dt><dd>' + (o.paidAt ? 'Paid' : 'Unpaid') + '</dd></div></dl>' +
+    staffPaymentLocation(o) + '<ul>' +
     o.lines.map(i => '<li>' + esc(i.names[0]) + ' × ' + i.qty + '</li>').join('') + '</ul>' +
-    (o.status !== 'Served' ? form('/owner/order',input('id',o.id,'hidden') + input('currentStatus',o.status,'hidden') +
-      '<button name="action" value="next">Advance status</button>') : '') +
-    '<p><a href="/owner/reception/bill/' + esc(o.id) + '">' + (o.paidAt ? 'View receipt' : 'Settle bill') + '</a></p></article>').join('');
+    (o.status !== 'Served' ? form('/owner/order',input('id',o.id,'hidden') +
+      (o.status === 'Received' ? '<button name="action" value="preparing">Mark preparing</button>' : '') +
+      (o.status !== 'Ready' ? '<button name="action" value="ready">Mark ready</button>' : '') +
+      '<button name="action" value="served">Mark served</button>') : '') +
+    '<p><a class="reception-link" href="' + counterBillLink(o.id) + '">' + (o.paidAt ? 'View receipt' : 'Settle bill') + '</a></p></article>').join('');
   return '<div class="grid"><section class="card"><h2>Today’s sales</h2><strong class="amount">' + currency(income) +
     '</strong></section><section class="card"><h2>Busy tables</h2><p>' + busy.size +
     (busy.size ? ' · ' + esc([...busy].join(', ')) : '') + '</p></section><section class="card"><h2>Average preparation time</h2><p>' +
     average + (prepTimes.length ? ' · ' + prepTimes.length + (prepTimes.length === 1 ? ' order' : ' orders') : '') +
-    '</p></section></div><h2>Order queue</h2>' + (queue || '<p>No orders yet.</p>');
+    '</p></section></div><h2>Order queue</h2><p>Service updates are optional. You can open a bill and record payment at any stage.</p>' +
+    (queue || '<p>No orders yet.</p>');
+}
+
+function staffPaymentLocation(order) {
+  const choice = order.paymentLocation;
+  const labels = paymentLocationLabels[0];
+  return choice === 'table' || choice === 'counter' ? '<p class="payment-location">Guest choice · ' + labels[choice] + '</p>' : '';
+}
+
+function guestPaymentLocation(order, action, locale) {
+  if (!order.table || order.paidAt) return '';
+  const labels = paymentLocationLabels[locale];
+  const selected = order.paymentLocation;
+  return form(action,'<fieldset class="guest-payment-location"><legend>' + labels.title + '</legend>' +
+    ['table','counter'].map(choice => '<button name="location" value="' + choice + '" aria-pressed="' +
+      (selected === choice) + '">' + labels[choice] + '</button>').join('') +
+    (selected === 'table' ? '<p>' + labels.tableHelp + '</p>' :
+      selected === 'counter' ? '<p>' + labels.counterHelp + '</p>' : '') + '</fieldset>');
 }
 
 function paymentDetails(payment, locale) {
@@ -390,7 +424,9 @@ function paymentSettingsForm(settings, error) {
       input('upiQr','','hidden') + '<p role="status" data-payment-upload-status></p>' +
       (settings.upiQr ? '<label class="check">' + input('removeQr','yes','checkbox') + ' Remove payment QR</label>' : '') +
       '<label>New cashier password' + input('cashierPassword','','password','minlength="12" maxlength="128" autocomplete="new-password"') +
-      '</label><p>Use at least 12 characters. Leave blank to keep the current password.</p>' + button('Save payment settings')) + '</section>';
+      '</label><p>Use at least 12 characters. Leave blank to keep the current password.</p>' + button('Save payment settings')) +
+    (settings.cashierEnabled ? form('/owner/staff-access', '<input type="hidden" name="role" value="cashier">' +
+      button('Disable cashier sign-in')) : '<p>Cashier sign-in is disabled.</p>') + '</section>';
 }
 
 function whatsappSettingsForm(settings, draft, error) {
@@ -408,11 +444,35 @@ function receptionList(bills, prefix) {
   return bills.map(bill => '<article class="card reception-bill"><div><h2>' +
     (bill.table ? 'Table ' + esc(bill.table) : 'Counter pickup') + '</h2><p>' + esc(bill.date) + ' · ' +
     (bill.payment ? 'Paid' : 'Unpaid') + ' · ' + currency(bill.total) + '</p><p>Order tokens ' +
-    bill.orders.map(order => esc(order.token)).join(', ') + '</p></div><a class="reception-link" href="' +
+    bill.orders.map(order => esc(order.token)).join(', ') + '</p>' +
+    bill.orders.map(order => order.paymentLocation ? '<div><strong>Token ' + esc(order.token) + '</strong>' +
+      staffPaymentLocation(order) + '</div>' : '').join('') + '</div><a class="reception-link" href="' +
     prefix + '/bill/' + esc(bill.id) + '">' + (bill.payment ? 'View receipt' : 'Generate bill') + '</a></article>').join('') || '<p>No orders yet.</p>';
 }
 
-function settlementForm(bill, path, prefix, hasQr) {
+const counterBillLink = id => '/owner?bill=' + esc(id) + '#counter-bill';
+
+function tableCodeForm(prefix, inline = false) {
+  return '<section class="card" aria-label="Dine-in verification"><h2>Dine-in verification</h2><p>Activate a code for guests seated at a table. ' +
+    'A new code replaces the previous one for that table.</p><form method="post" action="' + prefix + '/table-code"' +
+    (inline ? ' data-activate-table-code' : '') + '><label>Table number' +
+    input('table','','text','maxlength="12" pattern="[a-zA-Z0-9\\-]{1,12}" required') + '</label>' +
+    button('Activate table code') + '</form>' + (inline ? '<div aria-live="polite" data-table-code-result></div>' : '') + '</section>';
+}
+
+function activatedTableCode(table, code) {
+  return '<p>Dine-in code for table <strong>' + esc(table) + '</strong></p><p><strong data-testid="table-code">' +
+    code.slice(0,5) + '-' + code.slice(5) + '</strong></p><p>Share it with guests seated at this table. It expires in ' +
+    tableCodeMinutes + ' minutes.</p>';
+}
+
+function revokeRestaurantSessions(staffSessions, slug) {
+  for (const [token, restaurantSlug] of staffSessions) {
+    if (restaurantSlug === slug) staffSessions.delete(token);
+  }
+}
+
+function settlementForm(bill, path, prefix, hasQr, reopen) {
   const methods = [...paymentMethods].map(([key, option]) => {
     const qr = key === 'upi-qr';
     const available = !qr || hasQr;
@@ -421,14 +481,36 @@ function settlementForm(bill, path, prefix, hasQr) {
       (qr && available ? '<details><summary>Show payment QR</summary><img class="payment-qr" src="' + prefix +
         '/payment-qr" alt="Restaurant UPI payment QR"><p>Amount due <strong>' + currency(bill.total) + '</strong></p></details>' : '') + '</div>';
   }).join('');
-  return '<form method="post" action="' + esc(path) + '" data-settlement>' + input('snapshot',billSnapshot(bill),'hidden') +
+  return '<form method="post" action="' + esc(path) + '" data-settlement data-reopen-url="' + esc(reopen) + '">' + input('snapshot',billSnapshot(bill),'hidden') +
     '<p>Check for a payment already received. If the guest has paid, verify and record that original payment.</p>' +
     '<fieldset class="payment-options"><legend>Payment options</legend><div class="grid">' + methods + '</div></fieldset>' +
     button('Confirm payment') + '<p role="alert" data-settlement-error hidden></p>' +
-    '<p data-settlement-reopen hidden><a href="' + esc(path) + '">Reopen bill</a></p></form>';
+    '<p data-settlement-reopen hidden><a href="' + esc(reopen) + '">Reopen bill</a></p></form>';
 }
 
 const billChangedMessage = 'The bill changed. Review the amount and verify any payment already received before confirming.';
+
+function billContent(bill, path, prefix, hasQr, reopen, message = '') {
+  const orderLines = bill.orders.map(order => '<section class="card"><h3>Order token ' + esc(order.token) + '</h3>' +
+    staffPaymentLocation(order) + '<ul>' +
+    order.lines.map(line => '<li>' + esc(line.names[0]) + ' × ' + line.qty + ' · ' + currency(line.price * line.qty) + '</li>').join('') +
+    '</ul>' + billBreakdown(orderBill(order),billLabels[0],'Order total',true) + '</section>').join('');
+  return '<h2>' + (bill.payment ? 'Payment receipt' : 'Generated bill') + '</h2><h3>' +
+    (bill.table ? 'Table ' + esc(bill.table) : 'Counter pickup') + '</h3><p>' + esc(bill.date) + '</p>' +
+    paymentMarkup(bill.payment) + '<p class="amount">Bill total <strong data-testid="table-bill-total">' + currency(bill.total) + '</strong></p>' +
+    (message ? '<p role="alert">' + esc(message) + '</p>' : '') +
+    (bill.payment ? '' : settlementForm(bill,path,prefix,hasQr,reopen)) + '<h3>Itemized orders</h3>' + orderLines;
+}
+
+function demoTables(slug) {
+  return '<section id="demo-tables" class="card" aria-label="10-table demo"><h2>10-table demo</h2>' +
+    '<p>Open a table menu or its printable QR. Activate a code in Dine-in verification before placing a demo order.</p><ol class="grid demo-table-grid">' +
+    Array.from({length:10},(_,index) => {
+      const table = index + 1;
+      return '<li><a href="/menu/' + slug + '?table=' + table + '" target="_blank" rel="noopener">Table ' + table + ' menu</a>' +
+        '<a href="/owner/table-link?table=' + table + '" target="_blank" rel="noopener">Table ' + table + ' printable QR</a></li>';
+    }).join('') + '</ol></section>';
+}
 
 async function serveReception(req, res, path, data, slug, role) {
   const prefix = '/' + role + '/reception';
@@ -439,9 +521,12 @@ async function serveReception(req, res, path, data, slug, role) {
     }
     const code = randomBytes(5).toString('hex').toUpperCase();
     await store.activateTableCode(slug, table, tableCodeDigest(slug, table, code), tableCodeMinutes * 60);
-    return page(res,'Dine-in code','<h1>Dine-in code for table ' + esc(table) + '</h1><p><strong data-testid="table-code">' +
-      code.slice(0,5) + '-' + code.slice(5) + '</strong></p><p>Share it with guests seated at this table. It expires in ' +
-      tableCodeMinutes + ' minutes.</p><a href="' + prefix + '">Table reception</a>');
+    const content = activatedTableCode(table, code);
+    if (req.headers.accept?.includes('text/html') && data.get('inline') === 'yes') {
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+      return res.end(content);
+    }
+    return page(res,'Dine-in code', '<h1>Dine-in code</h1>' + content + '<a href="' + prefix + '">Table reception</a>');
   }
   if (path === prefix + '/payment-qr' && ['GET','HEAD'].includes(req.method)) {
     const {upiQr} = await store.paymentSettings(slug);
@@ -459,23 +544,24 @@ async function serveReception(req, res, path, data, slug, role) {
   if (!id) {
     const restaurant = await store.restaurant(slug);
     const exit = role === 'owner' ? '<p><a href="/owner">Owner dashboard</a></p>' : form('/cashier/logout', button('Sign out'));
-    const codes = '<section class="card"><h2>Dine-in verification</h2><p>Activate a code for guests seated at a table. ' +
-      'A new code replaces the previous one for that table.</p>' + form(prefix + '/table-code',
-        '<label>Table number' + input('table','','text','maxlength="12" required') + '</label>' + button('Activate table code')) + '</section>';
     return page(res,'Table reception','<h1>Table reception</h1><p>' + esc(restaurant.name) + '</p>' +
-      exit + codes + '<section aria-label="Table bills">' + receptionList(bills,prefix) + '</section>');
+      exit + tableCodeForm(prefix) + '<section aria-label="Table bills">' + receptionList(bills,prefix) + '</section>');
   }
   const findBill = () => bills.find(bill => bill.orders.some(order => order.id === id));
   let bill = findBill();
   if (!bill) return page(res,'Bill not found','<h1>Bill not found</h1><a href="' + prefix + '">Table reception</a>','en',404);
   const {upiQr} = await store.paymentSettings(slug);
   const wantsJson = req.headers.accept?.includes('application/json');
+  const params = new URL(req.url,'http://localhost').searchParams;
+  const fromCounter = role === 'owner' && params.get('counter') === 'yes';
+  const reopen = fromCounter ? counterBillLink(id) : path;
+  const postPath = fromCounter ? path + '?counter=yes' : path;
   function confirmed() {
-    if (!wantsJson) return redirect(res,path);
+    if (!wantsJson) return redirect(res,reopen);
     res.writeHead(204,{'Cache-Control':'no-store'});
     return res.end();
   }
-  let message = !bill.payment && new URL(req.url,'http://localhost').searchParams.get('review') === 'changed' ? billChangedMessage : '';
+  let message = !bill.payment && params.get('review') === 'changed' ? billChangedMessage : '';
   let status = 200;
   if (req.method === 'POST') {
     if (bill.payment) return confirmed();
@@ -499,16 +585,8 @@ async function serveReception(req, res, path, data, slug, role) {
     }
   }
 
-  const orderLines = bill.orders.map(order => '<section class="card"><h3>Order token ' + esc(order.token) + '</h3><ul>' +
-    order.lines.map(line => '<li>' + esc(line.names[0]) + ' × ' + line.qty + ' · ' + currency(line.price * line.qty) + '</li>').join('') +
-    '</ul>' + billBreakdown(orderBill(order),billLabels[0],'Order total',true) + '</section>').join('');
   return page(res,bill.payment ? 'Payment receipt' : 'Generated bill','<p><a href="' + prefix + '">Back to table reception</a></p>' +
-    '<h1>' + (bill.payment ? 'Payment receipt' : 'Generated bill') + '</h1><h2>' +
-    (bill.table ? 'Table ' + esc(bill.table) : 'Counter pickup') + '</h2><p>' + esc(bill.date) + '</p>' +
-    paymentMarkup(bill.payment) + '<p class="amount">Bill total ' +
-    '<strong data-testid="table-bill-total">' + currency(bill.total) + '</strong></p>' +
-    (message ? '<p role="alert">' + esc(message) + '</p>' : '') +
-    (bill.payment ? '' : settlementForm(bill,path,prefix,Boolean(upiQr)) + liveOrdersScript) + '<h2>Itemized orders</h2>' + orderLines,'en',status);
+    billContent(bill,postPath,prefix,Boolean(upiQr),reopen,message) + liveOrdersScript,'en',status);
 }
 
 async function serveCashier(req, res, path, data, session) {
@@ -546,7 +624,9 @@ function kitchenSettings(owner, draft, error) {
     form('/owner/kitchen', (error ? '<p role="alert">' + esc(error) + '</p>' : '') +
       '<label>Default preparation time (minutes)' + input('minutes',draft ?? owner.prepMinutes,'number',minutesInput) + '</label>' +
       '<label>New kitchen password' + input('kitchenPassword','','password','minlength="12" maxlength="128" autocomplete="new-password"') +
-      '</label><p>Use at least 12 characters. Leave blank to keep the current password.</p>' + button('Save kitchen settings')) + '</section>';
+      '</label><p>Use at least 12 characters. Leave blank to keep the current password.</p>' + button('Save kitchen settings')) +
+    (owner.kitchenEnabled ? form('/owner/staff-access','<input type="hidden" name="role" value="kitchen">' +
+      button('Disable kitchen sign-in')) : '<p>Kitchen sign-in is disabled.</p>') + '</section>';
 }
 
 function kitchenCards(orders) {
@@ -599,9 +679,8 @@ async function serveKitchen(req, res, path, data, session) {
     const id = data.get('id') || '';
     const action = data.get('action');
     let changed;
-    const statuses = {preparing:'Preparing', ready:'Ready', served:'Served'};
-    if (Object.hasOwn(statuses, action)) {
-      changed = await store.setKitchenStatus(slug, id, statuses[action], new Date().toISOString());
+    if (Object.hasOwn(serviceStatuses, action)) {
+      changed = await store.setOrderStatus(slug, id, serviceStatuses[action], new Date().toISOString());
     } else if (action === 'estimate') {
       const minutes = preparationMinutes(data.get('minutes'));
       if (minutes === null) return page(res,'Invalid estimate','<h1>Enter 1 to 240 minutes</h1><a href="/kitchen">Kitchen screen</a>','en',400);
@@ -780,13 +859,22 @@ async function serve(req,res) {
         } else {
           const salt = password ? secret() : null;
           await store.savePaymentSettings(slug, qr, salt, salt ? digest(password,salt).toString('hex') : null);
-          if (salt) {
-            for (const [token, restaurantSlug] of cashierSessions) {
-              if (restaurantSlug === slug) cashierSessions.delete(token);
-            }
-          }
+          if (salt) revokeRestaurantSessions(cashierSessions, slug);
           return redirect(res,'/owner#payment-settings');
         }
+      }
+      if (path === '/owner/staff-access') {
+        const role = data.get('role');
+        if (role === 'kitchen') {
+          await store.disableKitchen(slug);
+          revokeRestaurantSessions(kitchenSessions, slug);
+        } else if (role === 'cashier') {
+          await store.disableCashier(slug);
+          revokeRestaurantSessions(cashierSessions, slug);
+        } else {
+          return page(res,'Invalid role','<h1>Choose Kitchen or Cashier</h1>','en',400);
+        }
+        return redirect(res,'/owner#restaurant-settings');
       }
       if (path === '/owner/staff-alerts/acknowledge') {
         const id = data.get('id') || '';
@@ -874,11 +962,7 @@ async function serve(req,res) {
         } else {
           const salt = password ? secret() : null;
           await store.saveKitchen(slug, minutes, salt, salt ? digest(password,salt).toString('hex') : null);
-          if (salt) {
-            for (const [token, restaurantSlug] of kitchenSessions) {
-              if (restaurantSlug === slug) kitchenSessions.delete(token);
-            }
-          }
+          if (salt) revokeRestaurantSessions(kitchenSessions, slug);
           return redirect(res, '/owner');
         }
       }
@@ -936,8 +1020,16 @@ async function serve(req,res) {
       }
       if (path==='/owner/order') {
         const id = data.get('id') || '';
-        if (data.get('action')==='paid' && /^[a-f0-9]+$/.test(id)) return redirect(res,'/owner/reception/bill/'+id);
-        if (data.get('action')==='next') await store.advanceOrder(slug, id, new Date().toISOString(), data.get('currentStatus'));
+        const action = data.get('action');
+        const now = new Date().toISOString();
+        if (action === 'paid' && /^[a-f0-9]+$/.test(id)) return redirect(res,counterBillLink(id));
+        if (action === 'next') await store.advanceOrder(slug, id, now, data.get('currentStatus'));
+        if (Object.hasOwn(serviceStatuses, action)) {
+          if (!await store.setOrderStatus(slug, id, serviceStatuses[action], now, true)) {
+            return page(res,'Order unavailable','<h1>Order unavailable for this update</h1><a href="/owner">Owner dashboard</a>','en',404);
+          }
+          return redirect(res,'/owner#order-queue');
+        }
       }
       if (!locationError && !gstError && !kitchenError && !paymentError && !whatsappError) return redirect(res,'/owner');
     }
@@ -975,18 +1067,33 @@ async function serve(req,res) {
       esc(owner.description) + '</textarea>' + button('Save description')) + '</section>';
     const staffAlerts = '<section id="staff-alerts" aria-labelledby="staff-alerts-heading"><h2 id="staff-alerts-heading">Staff alerts</h2>' +
       '<div aria-live="polite" data-staff-alerts>' + staffAlertCards(alerts) + '</div></section>';
-    const tables = '<section class="card restaurant-profile"><h2>Table links and QR codes</h2><form action="/owner/table-link"><label>Table number' +
+    const tables = '<section class="card restaurant-profile" aria-label="Table links and QR codes"><h2>Table links and QR codes</h2><form action="/owner/table-link"><label>Table number' +
       input('table','','text','maxlength="12" pattern="[a-zA-Z0-9\\-]{1,12}" required') + '</label>' + button('Open table QR') + '</form></section>';
     const stock = i => form('/owner/menu/stock',input('id',i.id,'hidden') + input('soldOut',i.soldOut?'no':'yes','hidden') +
       button(i.soldOut?'Mark back in stock':'Mark sold out'));
     const reviews = '<section id="google-reviews" class="card restaurant-profile"><h2>Google reviews</h2>' +
       form('/owner/review-link','<label>Google review link' + input('reviewUrl',owner.reviewUrl,'url','maxlength="2048"') +
         '</label><p>Use the link under Ask for reviews in your Google Business Profile.</p>' + button('Save review link')) + '</section>';
-    return page(res,'Owner dashboard','<h1>'+esc(owner.name)+'</h1><nav><a href="/menu/'+owner.slug+'">Customer menu</a><a href="/owner/qr">Restaurant QR code</a><a href="/owner/reception">Table reception</a></nav>'+staffAlerts+
-      '<div data-owner-overview>'+ownerOverview(orders)+'</div>'+tables+profile+locationEditor(locationDraft ?? owner, locationError)+gstEditor(owner.gst, gstDraft, gstError)+kitchenSettings(owner, kitchenDraft, kitchenError)+paymentSettingsForm(payments,paymentError)+reviews+whatsappSettingsForm(whatsappSettings,whatsappDraft,whatsappError)+
-      ownerFeedbackList(feedback)+'<h2 id="manage-menu">Manage menu</h2><div class="grid">'+menu.map(i=>'<article class="card">'+editor(i)+stock(i)+'</article>').join('')+'<article class="card"><h3>New item</h3>'+editor()+'</article></div>'+form('/owner/logout',button('Sign out'))+liveOrdersScript, 'en', locationError || gstError || kitchenError || paymentError || whatsappError ? 400 : 200);
+    const billId = url.searchParams.get('bill');
+    const bill = billId && receptionBills(orders).find(group => group.orders.some(order => order.id === billId));
+    const billMessage = bill && !bill.payment && url.searchParams.get('review') === 'changed' ? billChangedMessage : '';
+    const selectedBill = billId ? '<section id="counter-bill" class="card" aria-label="Counter bill"><a href="/owner#order-queue">Close bill</a>' +
+      (bill ? billContent(bill,'/owner/reception/bill/' + billId + '?counter=yes','/owner/reception',Boolean(payments.upiQr),counterBillLink(billId),billMessage)
+        : '<h2>Bill not found</h2>') + '</section>' : '';
+    return page(res,'Owner dashboard','<h1>'+esc(owner.name)+'</h1><h2>Owner counter</h2>' +
+      '<nav aria-label="Owner dashboard"><a href="#order-queue">Live orders and sales</a><a href="#staff-alerts">Staff alerts</a>' +
+      '<a href="#manage-menu">Manage menu</a><a href="#restaurant-settings">Restaurant settings and staff access</a>' +
+      (demoPassword ? '<a href="#demo-tables">10-table demo</a>' : '') +
+      '<a href="/menu/'+owner.slug+'" target="_blank" rel="noopener">Guest preview</a>' +
+      '<a href="/menu/'+owner.slug+'">Customer menu</a><a href="/owner/qr">Restaurant QR code</a><a href="/owner/reception">Table reception</a></nav>' +
+      selectedBill + tableCodeForm('/owner/reception',true) + staffAlerts +
+      '<div id="order-queue" data-owner-overview>'+ownerOverview(orders)+'</div>'+(demoPassword ? demoTables(slug) : '')+tables+
+      '<section id="restaurant-settings"><h2>Restaurant settings and staff access</h2>'+profile+locationEditor(locationDraft ?? owner, locationError)+
+      gstEditor(owner.gst, gstDraft, gstError)+kitchenSettings(owner, kitchenDraft, kitchenError)+paymentSettingsForm(payments,paymentError)+
+      reviews+whatsappSettingsForm(whatsappSettings,whatsappDraft,whatsappError)+'</section>'+
+      ownerFeedbackList(feedback)+'<h2 id="manage-menu">Manage menu</h2><div class="grid">'+menu.map(i=>'<article class="card">'+editor(i)+stock(i)+'</article>').join('')+'<article class="card"><h3>New item</h3>'+editor()+'</article></div>'+form('/owner/logout',button('Sign out'))+liveOrdersScript, 'en', billId && !bill ? 404 : locationError || gstError || kitchenError || paymentError || whatsappError ? 400 : 200);
   }
-  const match=/^\/menu\/([a-z-]+)(?:\/(history\/status|history|credits)|\/order\/([a-f0-9]+)(?:\/(feedback|status|call-staff|payment-qr))?)?$/.exec(path);
+  const match=/^\/menu\/([a-z-]+)(?:\/(history\/status|history|credits)|\/order\/([a-f0-9]+)(?:\/(feedback|status|call-staff|payment-qr|payment-location))?)?$/.exec(path);
   if (!match) return page(res,'Not found','<h1>Page not found</h1>','en',404);
   const [,slug,subpage,id,orderView]=match;
   const view=id ? orderView || 'order' : subpage;
@@ -998,6 +1105,19 @@ async function serve(req,res) {
   if (linkedTable && !tableNumber.test(linkedTable)) return page(res,'Invalid table','<h1>Invalid table link</h1>',lang,400);
   const tableQuery = linkedTable ? '&amp;table=' + linkedTable : '';
   const query = '?lang=' + lang + (linkedTable ? '&table=' + linkedTable : '');
+  if (view === 'payment-location') {
+    if (req.method !== 'POST') {res.writeHead(405,{Allow:'POST'});return res.end();}
+    const choice = data.get('location');
+    if (choice !== 'table' && choice !== 'counter') {
+      return page(res,'Invalid payment choice','<h1>Choose where you would like to pay</h1>',lang,400);
+    }
+    if (!await store.setPaymentLocation(slug, guest, id, choice)) {
+      const order = await store.guestOrder(slug, guest, id);
+      if (!order) return page(res,'Not found','<h1>Order not found</h1>',lang,404);
+      if (!order.paidAt) return page(res,'Unavailable','<h1>Payment location is available for dine-in orders</h1>',lang,409);
+    }
+    return redirect(res,base+'/order/'+id+query);
+  }
   if (view === 'call-staff') {
     if (req.method !== 'POST') {res.writeHead(405,{Allow:'POST'});return res.end();}
     const type = data.get('requestType') || 'staff';
@@ -1010,7 +1130,7 @@ async function serve(req,res) {
   }
   if (view === 'payment-qr' && ['GET','HEAD'].includes(req.method)) {
     const order = await store.guestOrder(slug, guest, id);
-    const qr = order && !order.paidAt ? (await store.paymentSettings(slug)).upiQr : '';
+    const qr = order && !order.paidAt && order.paymentLocation !== 'counter' ? (await store.paymentSettings(slug)).upiQr : '';
     const image = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(qr);
     if (!image) return page(res,'Not found','<h1>Payment QR unavailable</h1>',lang,404);
     res.writeHead(200,{'Content-Type':image[1],'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
@@ -1123,9 +1243,10 @@ async function serve(req,res) {
     const o=await store.guestOrder(slug, guest, id);
     if (!o) return page(res,'Not found','<h1>Order not found</h1>',lang,404);
     const payment = receiptPayment(o);
-    const qr = !payment && (await store.paymentSettings(slug)).upiQr
+    const qr = !payment && o.paymentLocation !== 'counter' && (await store.paymentSettings(slug)).upiQr
       ? guestPaymentQr(path, locale) : '';
-    return page(res,l[6],h+'<article class="card" data-live-order="'+esc(o.id)+'" data-guest-updates="'+esc(path+'/status'+query)+'"><h2>'+l[6]+'</h2><p>'+l[7]+' <strong data-testid="order-token">'+o.token+'</strong></p><p>'+esc(o.date)+' · '+esc(o.table?l[3]+' '+o.table:l[12])+'</p>'+progressMarkup(o,locale)+staffCallForm(o,path+'/call-staff'+query,staffCall,locale)+'<ul>'+o.lines.map(i=>'<li>'+name(i)+' × '+i.qty+' · '+currency(i.price)+' · '+currency(i.price*i.qty)+'</li>').join('')+'</ul>'+billBreakdown(orderBill(o),billLabels[locale],l[8],true)+paymentMarkup(payment,locale)+'<div data-payment-pending'+(payment?' hidden':'')+'><p>'+l[9]+'</p>'+qr+'</div>'+reviewLink+'</article>'+link(base,l[11])+liveOrdersScript,lang);
+    return page(res,l[6],h+'<article class="card" data-live-order="'+esc(o.id)+'" data-guest-updates="'+esc(path+'/status'+query)+'"><h2>'+l[6]+'</h2><p>'+l[7]+' <strong data-testid="order-token">'+o.token+'</strong></p><p>'+esc(o.date)+' · '+esc(o.table?l[3]+' '+o.table:l[12])+'</p>'+progressMarkup(o,locale)+staffCallForm(o,path+'/call-staff'+query,staffCall,locale)+'<ul>'+o.lines.map(i=>'<li>'+name(i)+' × '+i.qty+' · '+currency(i.price)+' · '+currency(i.price*i.qty)+'</li>').join('')+'</ul>'+billBreakdown(orderBill(o),billLabels[locale],l[8],true)+paymentMarkup(payment,locale)+'<div data-payment-pending'+(payment?' hidden':'')+'>'+
+      guestPaymentLocation(o,path+'/payment-location'+query,locale)+'<p>'+l[9]+'</p>'+qr+'</div>'+reviewLink+'</article>'+link(base,l[11])+liveOrdersScript,lang);
   }
   const items=lines();
   const welcome=['Welcome. Take a seat, explore our kitchen, and order whenever you’re ready.','স্বাগতম। বসুন, আমাদের মেনু দেখুন এবং প্রস্তুত হলে অর্ডার করুন।','स्वागत है। आराम से बैठें, मेन्यू देखें और तैयार होने पर ऑर्डर करें।'][locale];
