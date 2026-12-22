@@ -64,7 +64,7 @@ test('photo attribution is available from a single menu footer link', async ({pa
 test('owner can preview, approve, and remove a dish photo', async ({page}) => {
   await page.goto('/owner/login');
   await page.getByLabel('Restaurant username').fill('spice-corner');
-  await page.getByLabel('Password').fill('scan-demo-2026');
+  await page.getByLabel('Password').fill(process.env.SCAN_TEST_OWNER_PASSWORD);
   await page.getByRole('button',{name:'Sign in'}).click();
   const editor=page.locator('form').filter({has:page.locator('input[value="paneer"]')});
   await expect(editor.getByRole('link',{name:'Photo source & license'})).toBeVisible();

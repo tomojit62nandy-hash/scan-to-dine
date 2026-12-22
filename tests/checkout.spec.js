@@ -35,7 +35,7 @@ test('Bengal Kitchen owner sees their own orders and cannot see Spice Corner ord
   ]) {
     await page.goto('/owner/login');
     await page.getByLabel('Restaurant username').fill(username);
-    await page.getByLabel('Password').fill('scan-demo-2026');
+    await page.getByLabel('Password').fill(process.env.SCAN_TEST_OWNER_PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await expect(page).toHaveURL(/\/owner$/);
     await expect(page.getByRole('heading', { level: 1, name: restaurant })).toBeVisible();

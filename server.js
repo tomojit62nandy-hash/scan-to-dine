@@ -2,9 +2,24 @@ import http from 'node:http';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
-const db = new DatabaseSync(process.env.SCAN_DB || '.scan-data.sqlite');
-db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
+const production = process.env.NODE_ENV === 'production';
+const demoPassword = production ? undefined : process.env.SCAN_DEMO_PASSWORD;
+const databasePath = process.env.SCAN_DB;
+const originSetting = process.env.SCAN_ORIGIN;
+const publicUrl = URL.canParse(originSetting ?? '') ? new URL(originSetting) : null;
+if ((production || originSetting) && (!publicUrl || !['http:', 'https:'].includes(publicUrl.protocol) ||
+    publicUrl.href !== publicUrl.origin + '/' || (production && publicUrl.protocol !== 'https:'))) {
+  throw new Error(production
+    ? 'SCAN_ORIGIN must be the public HTTPS origin (e.g. https://menu.example.com).'
+    : 'SCAN_ORIGIN must be an HTTP or HTTPS origin.');
+}
+if (production && (!databasePath || !isAbsolute(databasePath))) {
+  throw new Error('SCAN_DB must be an absolute SQLite file path on a persistent volume.');
+}
+const publicOrigin = publicUrl?.origin;
+const secureCookies = publicUrl?.protocol === 'https:';
 const seed = [
   {slug:'spice-corner',name:'Spice Corner',items:[
     {id:'paneer',names:['Paneer Tikka','পনির টিক্কা','पनीर टिक्का'],price:22000,active:true},
@@ -15,17 +30,50 @@ const seed = [
 ];
 const secret = () => randomBytes(32).toString('hex');
 const digest = (password,salt) => scryptSync(password,salt,32);
-if (!db.prepare('SELECT id FROM state').get()) {
-  const initial = seed.map(r => {
-    const salt = secret();
-    return {...r,salt,hash:digest('scan-demo-2026',salt).toString('hex'),orders:[]};
-  });
-  db.prepare('INSERT INTO state VALUES (1, ?)').run(JSON.stringify(initial));
+function productionPassword(slug) {
+  const key = 'SCAN_OWNER_PASSWORD_' + slug.replaceAll('-', '_').toUpperCase();
+  const password = process.env[key];
+  if (!password || password.trim().length < 20) {
+    throw new Error(`${key} must contain a unique generated password of at least 20 characters.`);
+  }
+  return password;
 }
-const load = () => enrich(JSON.parse(db.prepare('SELECT body FROM state WHERE id=1').get().body));
-const save = state => db.prepare('UPDATE state SET body=? WHERE id=1').run(JSON.stringify(state));
+function productionPasswords(restaurants) {
+  const passwords = new Map(restaurants.map(({slug}) => [slug, productionPassword(slug)]));
+  if (new Set(passwords.values()).size !== passwords.size) {
+    throw new Error('Set a different production owner password for each restaurant.');
+  }
+  return passwords;
+}
+function passwordMatches(restaurant, password) {
+  const hash = Buffer.from(restaurant.hash ?? '', 'hex');
+  return hash.length === 32 && timingSafeEqual(digest(password, restaurant.salt), hash);
+}
+
+const seedPasswords = production ? productionPasswords(seed) : null;
+const db = new DatabaseSync(databasePath || '.scan-data.sqlite');
+db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
+const readState = db.prepare('SELECT body FROM state WHERE id=1');
+const writeState = db.prepare('INSERT INTO state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body');
+const save = state => writeState.run(JSON.stringify(state));
+const existing = readState.get();
+if (production || demoPassword || !existing) {
+  const restaurants = existing ? JSON.parse(existing.body) : seed.map(restaurant => ({...restaurant, orders:[]}));
+  const passwords = production && existing ? productionPasswords(restaurants) : seedPasswords;
+  let changed = !existing;
+  for (const restaurant of restaurants) {
+    const password = production ? passwords.get(restaurant.slug) : demoPassword || secret();
+    if (passwordMatches(restaurant, password)) continue;
+    restaurant.salt = secret();
+    restaurant.hash = digest(password, restaurant.salt).toString('hex');
+    changed = true;
+  }
+  if (changed) save(restaurants);
+}
+const load = () => enrich(JSON.parse(readState.get().body));
 const sessions = new Map();
 const port = Number(process.env.PORT || 3000);
+const host = process.env.HOST || (production ? '0.0.0.0' : '127.0.0.1');
 const currency = n => new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR'}).format(n/100);
 const day = (date = new Date()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(date);
 const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -132,12 +180,12 @@ async function serve(req,res) {
   const url = new URL(req.url,'http://localhost');
   const path = url.pathname;
   const cookies = Object.fromEntries((req.headers.cookie||'').split(/;\s*/).map(pair=>pair.split('=')));
-  const secure = process.env.SCAN_ORIGIN?.startsWith('https://');
   const guest = /^[a-f0-9]{64}$/.test(cookies.guest||'') ? cookies.guest : secret();
-  if (guest!==cookies.guest) cookie(res,'guest',guest,true,secure);
+  if (guest!==cookies.guest) cookie(res,'guest',guest,true,secureCookies);
+  const origin = publicOrigin || 'http://'+req.headers.host;
   let data = new URLSearchParams();
   if (req.method==='POST') {
-    if (req.headers.origin && req.headers.origin !== (process.env.SCAN_ORIGIN || 'http://'+req.headers.host)) return page(res,'Forbidden','<h1>Request denied</h1>', 'en',403);
+    if (req.headers.origin && req.headers.origin !== origin) return page(res,'Forbidden','<h1>Request denied</h1>', 'en',403);
     let body='';
     for await (const chunk of req) {
       body+=chunk;
@@ -153,11 +201,11 @@ async function serve(req,res) {
   if (path==='/owner/login') {
     if (req.method==='POST') {
       const match=state.find(r=>r.slug===data.get('username'));
-      if (match && timingSafeEqual(digest(data.get('password')||'',match.salt),Buffer.from(match.hash,'hex'))) {
+      if (match && passwordMatches(match, data.get('password') || '')) {
         const session=secret();
         if (cookies.owner) sessions.delete(cookies.owner);
         sessions.set(session,match.slug);
-        cookie(res,'owner',session,false,secure);
+        cookie(res,'owner',session,false,secureCookies);
         return redirect(res,'/owner');
       }
     }
@@ -218,9 +266,9 @@ async function serve(req,res) {
     if (path==='/owner/qr') {
       try {
         const {default: QR}=await import('qrcode');
-        const link=(process.env.SCAN_ORIGIN || 'http://'+req.headers.host)+'/menu/'+owner.slug;
+        const link=origin+'/menu/'+owner.slug;
         const png=await QR.toBuffer(link,{width:480});
-        res.writeHead(200,{'Content-Type':'image/png','Content-Disposition':'inline; filename="'+owner.slug+'-menu.png"'});
+        res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store','Content-Disposition':'inline; filename="'+owner.slug+'-menu.png"'});
         return res.end(png);
       } catch {
         return page(res,'QR unavailable','<p>Install dependencies with npm install to generate QR codes.</p>','en',503);
@@ -269,7 +317,7 @@ async function serve(req,res) {
     if (item && ['add','remove'].includes(action)) {
       cart=Object.fromEntries(lines().map(i=>[i.id,i.qty]));
       cart[item.id]=Math.max(0,Math.min(30,(cart[item.id]||0)+(action==='add'?1:-1)));
-      cookie(res,'cart_'+slug,Buffer.from(JSON.stringify(cart)).toString('base64url'),false,secure);
+      cookie(res,'cart_'+slug,Buffer.from(JSON.stringify(cart)).toString('base64url'),false,secureCookies);
     }
     if (action==='checkout') {
       const items=lines();
@@ -281,7 +329,7 @@ async function serve(req,res) {
       const order={id:secret(),guest,date,token,table:counter?'':table,lines:items.map(({names,price,qty})=>({names,price,qty})),total:items.reduce((s,i)=>s+i.qty*i.price,0),status:'Received'};
       restaurant.orders.push(order);
       save(state);
-      cookie(res,'cart_'+slug,'e30',false,secure);
+      cookie(res,'cart_'+slug,'e30',false,secureCookies);
       return redirect(res,base+'/order/'+order.id+query);
     }
     return redirect(res,base+query+(action==='remove'?'#cart':action==='add'?'#'+item?.category:''));
@@ -305,8 +353,9 @@ async function serve(req,res) {
     (items.length?items.map(i=>form(base+query,'<p>'+name(i)+' × '+i.qty+' · '+currency(i.qty*i.price)+'</p>'+input('item',i.id,'hidden')+'<button name="action" value="remove" aria-label="Remove one '+name(i)+'">−</button>')).join('')+
     '<p>'+l[8]+' <strong>'+currency(items.reduce((s,i)=>s+i.price*i.qty,0))+'</strong></p>'+form(base+query,'<select name="service" aria-label="'+l[13]+'"><option value="table">'+l[13]+'</option><option value="counter">'+l[12]+'</option></select><label>'+l[3]+input('table','','text','maxlength="12"')+'</label><button name="action" value="checkout">'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>',lang);
 }
-http.createServer((req,res)=>serve(req,res).catch(error=>{
+const server = http.createServer((req,res)=>serve(req,res).catch(error=>{
   console.error(error);
   if (!res.headersSent) page(res,'Error','<h1>Something went wrong</h1>','en',500);
   else res.end();
-})).listen(port,process.env.HOST||'127.0.0.1',()=>console.log('ScanToDine listening on port '+port));
+}));
+server.listen(port,host,()=>console.log('ScanToDine listening on port '+server.address().port));
