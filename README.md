@@ -25,7 +25,7 @@ recorded today. The owner QR button generates a PNG for the restaurant URL.
 For phone scanning, set `HOST=0.0.0.0` and set `SCAN_ORIGIN` to the LAN origin
 reachable by the phone.
 
-## Public deployment
+## Render Free deployment
 
 | Setting | Value |
 | --- | --- |
@@ -36,28 +36,25 @@ reachable by the phone.
 | `HOST` | `0.0.0.0` (production default) |
 | `PORT` | Use the host-provided value, or set `3000` if the platform asks for a fixed port. |
 | `SCAN_ORIGIN` | The actual public HTTPS origin, for example `https://menu.example.com`. Use only the scheme, hostname, and port if needed. |
-| `SCAN_DB` | Absolute file path on a writable persistent volume, for example `/var/data/scantodine.sqlite` with the volume mounted at `/var/data`. |
+| `TURSO_DATABASE_URL` | Your database's `libsql://` URL from Turso. An HTTPS database origin also works. |
+| `TURSO_AUTH_TOKEN` | A database token with read and write access. Store it as a secret in Render. |
 | `SCAN_OWNER_PASSWORD_SPICE_CORNER` | A generated secret of at least 20 characters for `spice-corner`. |
 | `SCAN_OWNER_PASSWORD_BENGAL_KITCHEN` | A different generated secret of at least 20 characters for `bengal-kitchen`. |
 
-The build step installs the locked runtime dependencies. Production requires the
-HTTPS origin, explicit database path, and both secrets before it will listen.
-The host should terminate HTTPS and forward requests to the app's HTTP port.
-Allow form bodies up to at least 4.3 MB at the proxy for photo uploads.
+The build step installs the locked runtime dependencies. Production validates
+the HTTPS origin and both owner secrets, then initializes the schema through
+Turso's HTTPS SQL endpoint before listening. Render terminates HTTPS and forwards
+requests to the app's HTTP port. Photo forms can require up to 4.3 MB.
 
-Run one app instance with the same mounted volume and database path across
-restarts and releases. Stop the old app before starting the replacement. The
-volume directory must already exist and be writable by the app, including for
-SQLite's WAL and shared-memory files. Guest orders, menu changes, and uploaded
-photo bytes are stored together in SQLite. Back up the database to storage
-outside the volume. Owner sessions are in memory, so owners sign in again
-after a restart or deployment.
+Keep the same Turso database URL across restarts and releases. Menus, guest
+orders, payment status, and uploaded photo bytes are stored in Turso. Order
+tokens increase automatically for each restaurant and each Asia/Kolkata date.
+Owner sessions are in memory, so owners sign in again after a restart or deployment.
 
-To carry existing data into production, pause writes on the source app and place
-a consistent SQLite backup at the destination `SCAN_DB` path before first boot.
-Use SQLite's backup API or CLI `.backup` so committed WAL changes are included.
-Production replaces the stored owner password hashes with hashes of the configured
-secrets on startup while preserving orders, photos, and menu data. To rotate a
+`SCAN_DB` applies to local development only. The app upgrades an existing local
+SQLite file on first local start. A new Turso database starts with the sample menus.
+Any transfer of existing local orders and photos into Turso is a separate import.
+Production authenticates owners using the two Render secrets. To rotate an owner
 password, update its secret and restart the app.
 
 After the public HTTPS domain is active, sign in as each owner and generate a
@@ -74,15 +71,16 @@ npm test
 
 The browser tests start a server with an in-memory database on port 3107.
 Set `SCAN_TEST_PORT` to use another port if 3107 is already in use.
-Production checks start separate processes and use temporary SQLite files to
-verify restart and release replacement behavior.
+Production checks exercise the Turso HTTP request and response format against a
+local SQLite-backed test endpoint. They verify order and photo persistence across
+app replacement without sending test records to a live database.
 
 ## Menu photography
 
 The menu footer links to each restaurant's photo credits, including the
 creators, original sources, and licenses for the demo photography. Internet
-access is required for the demo photos. Uploaded photos are stored locally and
-work offline.
+access is required for the demo photos. Uploaded photos are served by ScanToDine
+from local SQLite in development or Turso in production.
 
 In the owner dashboard, search Google Images by dish name, then paste a
 permitted image URL and its original source page, or upload a JPEG, PNG, or

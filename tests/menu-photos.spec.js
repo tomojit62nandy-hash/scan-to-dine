@@ -80,7 +80,10 @@ test('owner can preview, approve, and remove a dish photo', async ({page}) => {
   await editor.getByRole('button',{name:'Save item'}).click();
   await page.goto('/menu/spice-corner');
   const dish=page.locator('.dish').filter({has:page.getByRole('heading',{name:'Paneer Tikka'})});
-  await expect(dish.getByAltText('Paneer Tikka')).toHaveAttribute('src','data:image/png;base64,'+png);
+  const photoPath = '/menu/spice-corner/photo/paneer';
+  await expect(dish.getByAltText('Paneer Tikka')).toHaveAttribute('src', photoPath);
+  const uploaded = await page.request.get(photoPath);
+  expect(await uploaded.body()).toEqual(Buffer.from(png,'base64'));
   await page.locator('footer').getByRole('link',{name:'Photo credits'}).click();
   await expect(page.getByText('Demo photographer')).toBeVisible();
   await expect(page.getByRole('link',{name:'CC BY 4.0',exact:true}))
@@ -90,6 +93,7 @@ test('owner can preview, approve, and remove a dish photo', async ({page}) => {
   await editor.getByRole('button',{name:'Save item'}).click();
   await page.goto('/menu/spice-corner');
   await expect(dish.locator('img')).toHaveCount(0);
+  expect((await page.request.get(photoPath)).status()).toBe(404);
   await page.locator('footer').getByRole('link',{name:'Photo credits'}).click();
   await expect(page.getByRole('heading',{name:'Paneer Tikka'})).toHaveCount(0);
 });

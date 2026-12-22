@@ -1,8 +1,7 @@
 import http from 'node:http';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { openStorage, photoPath } from './storage.js';
 
 const production = process.env.NODE_ENV === 'production';
 const demoPassword = production ? undefined : process.env.SCAN_DEMO_PASSWORD;
@@ -14,9 +13,6 @@ if ((production || originSetting) && (!publicUrl || !['http:', 'https:'].include
   throw new Error(production
     ? 'SCAN_ORIGIN must be the public HTTPS origin (e.g. https://menu.example.com).'
     : 'SCAN_ORIGIN must be an HTTP or HTTPS origin.');
-}
-if (production && (!databasePath || !isAbsolute(databasePath))) {
-  throw new Error('SCAN_DB must be an absolute SQLite file path on a persistent volume.');
 }
 const publicOrigin = publicUrl?.origin;
 const secureCookies = publicUrl?.protocol === 'https:';
@@ -50,27 +46,6 @@ function passwordMatches(restaurant, password) {
   return hash.length === 32 && timingSafeEqual(digest(password, restaurant.salt), hash);
 }
 
-const seedPasswords = production ? productionPasswords(seed) : null;
-const db = new DatabaseSync(databasePath || '.scan-data.sqlite');
-db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL)');
-const readState = db.prepare('SELECT body FROM state WHERE id=1');
-const writeState = db.prepare('INSERT INTO state VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET body=excluded.body');
-const save = state => writeState.run(JSON.stringify(state));
-const existing = readState.get();
-if (production || demoPassword || !existing) {
-  const restaurants = existing ? JSON.parse(existing.body) : seed.map(restaurant => ({...restaurant, orders:[]}));
-  const passwords = production && existing ? productionPasswords(restaurants) : seedPasswords;
-  let changed = !existing;
-  for (const restaurant of restaurants) {
-    const password = production ? passwords.get(restaurant.slug) : demoPassword || secret();
-    if (passwordMatches(restaurant, password)) continue;
-    restaurant.salt = secret();
-    restaurant.hash = digest(password, restaurant.salt).toString('hex');
-    changed = true;
-  }
-  if (changed) save(restaurants);
-}
-const load = () => enrich(JSON.parse(readState.get().body));
 const sessions = new Map();
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || (production ? '0.0.0.0' : '127.0.0.1');
@@ -113,6 +88,22 @@ function enrich(state) {
     }
   }
   return state;
+}
+const ownerCredentials = production ? new Map([...productionPasswords(seed)].map(([slug, password]) => {
+  const salt = secret();
+  return [slug, {slug, salt, hash: digest(password, salt).toString('hex')}];
+})) : null;
+const store = await openStorage({
+  production, databasePath, url: process.env.TURSO_DATABASE_URL, token: process.env.TURSO_AUTH_TOKEN,
+  seed: enrich(seed), enrich,
+});
+if (demoPassword) {
+  for (const {slug} of await store.restaurants()) {
+    const restaurant = await store.restaurant(slug);
+    if (passwordMatches(restaurant, demoPassword)) continue;
+    const salt = secret();
+    await store.setLocalPassword(slug, salt, digest(demoPassword, salt).toString('hex'));
+  }
 }
 function httpsUrl(value) {
   try { const url=new URL(value); return url.protocol==='https:' && !url.username && !url.password ? url.href : ''; }
@@ -193,14 +184,21 @@ async function serve(req,res) {
     }
     data = new URLSearchParams(body);
   }
-  const state=load();
-  const owner=state.find(r=>r.slug===sessions.get(cookies.owner));
   if (path==='/photos.js') {res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(readFileSync(new URL('./photos.js',import.meta.url)));}
   if (path==='/style.css') {res.writeHead(200,{'Content-Type':'text/css'});return res.end(styles);}
-  if (path==='/') return page(res,'QR ordering','<h1>Find your menu</h1><div class="grid">'+state.map(r=>'<a class="card" href="/menu/'+r.slug+'">'+esc(r.name)+'</a>').join('')+'</div><p><a href="/owner/login">Restaurant owner sign in</a></p>');
+  if (path==='/') return page(res,'QR ordering','<h1>Find your menu</h1><div class="grid">'+(await store.restaurants()).map(r=>'<a class="card" href="/menu/'+r.slug+'">'+esc(r.name)+'</a>').join('')+'</div><p><a href="/owner/login">Restaurant owner sign in</a></p>');
+  const picture = /^\/menu\/([a-z-]+)\/photo\/([a-z0-9-]+)$/.exec(path);
+  if (picture && ['GET', 'HEAD'].includes(req.method)) {
+    const photo = await store.photo(picture[1], picture[2]);
+    const image = /^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(photo ?? '');
+    if (!image) return page(res,'Not found','<h1>Photo not found</h1>','en',404);
+    res.writeHead(200, {'Content-Type': image[1], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'});
+    return res.end(req.method === 'HEAD' ? undefined : Buffer.from(image[2], 'base64'));
+  }
   if (path==='/owner/login') {
     if (req.method==='POST') {
-      const match=state.find(r=>r.slug===data.get('username'));
+      const username = data.get('username') || '';
+      const match=production ? ownerCredentials.get(username) : await store.restaurant(username);
       if (match && passwordMatches(match, data.get('password') || '')) {
         const session=secret();
         if (cookies.owner) sessions.delete(cookies.owner);
@@ -212,7 +210,8 @@ async function serve(req,res) {
     return page(res,'Owner sign in','<h1>Owner sign in</h1>'+(req.method==='POST'?'<p>Invalid username or password.</p>':'')+form(path,'<label>Restaurant username'+input('username','','text','required autocomplete="username"')+'</label><label>Password'+input('password','','password','required autocomplete="current-password"')+'</label>'+button('Sign in')));
   }
   if (path==='/owner' || path.startsWith('/owner/')) {
-    if (!owner) return redirect(res,'/owner/login');
+    const slug = sessions.get(cookies.owner);
+    if (!slug) return redirect(res,'/owner/login');
     if (req.method==='POST') {
       if (path==='/owner/logout') {
         sessions.delete(cookies.owner);
@@ -223,7 +222,10 @@ async function serve(req,res) {
         const amount=data.get('price')||'';
         const price=Math.round(Number(amount)*100);
         if (!names[0] || !/^\d{1,6}(\.\d{1,2})?$/.test(amount) || price<=0) return page(res,'Invalid menu item','<p>Enter an English name and a valid positive price.</p><a href="/owner">Dashboard</a>','en',400);
-        const item=owner.items.find(i=>i.id===data.get('id'));
+        const id = data.get('id');
+        const item = id ? (await store.menu(slug)).find(i=>i.id===id) : null;
+        if (id && !item) return redirect(res,'/owner');
+        const itemId = id || secret().slice(0,16);
         const category=data.get('category');
         const descriptions=languages.map(l=>(data.get('description_'+l)||'').trim().slice(0,240));
         const values={names,price,active:data.has('active'),category:Object.hasOwn(sections,category)?category:'mains',descriptions};
@@ -241,40 +243,43 @@ async function serve(req,res) {
           if (!address) return page(res,'Invalid photo attribution','<p>Use HTTPS links for the photo source and license.</p><a href="/owner">Dashboard</a>','en',400);
           attribution[field]=address;
         }
-        if (data.has('removePhoto')) values.photo=null;
+        let image;
+        if (data.has('removePhoto')) {
+          values.photo=null;
+          image=null;
+        }
         else if (uploaded || external) {
           const url=uploaded ? uploadImage(uploaded) : httpsUrl(external);
           if (!url || (!uploaded && !attribution.source) || !data.has('approvePhoto')) {
             return page(res,'Photo approval required','<p>Choose a valid photo, provide its source for web images, and confirm permission.</p><a href="/owner">Dashboard</a>','en',400);
           }
-          values.photo={url,...attribution};
+          values.photo={url: uploaded ? photoPath(slug, itemId) : url,...attribution};
+          image=uploaded ? url : null;
         } else if (item?.photo && Object.keys(attribution).length) {
           values.photo={...item.photo,...attribution};
         }
-        if (item) Object.assign(item,values);
-        else if (!data.get('id')) owner.items.push({id:secret().slice(0,16),...values});
+        await store.saveItem(slug, {id:itemId,...values}, image);
       }
       if (path==='/owner/order') {
-        const order=owner.orders.find(o=>o.id===data.get('id'));
-        const stages=['Received','Preparing','Ready','Served'];
-        if (order && data.get('action')==='paid' && !order.paidAt) order.paidAt=new Date().toISOString();
-        if (order && data.get('action')==='next') order.status=stages[Math.min(stages.indexOf(order.status)+1,3)];
+        const id = data.get('id') || '';
+        if (data.get('action')==='paid') await store.markPaid(slug, id, new Date().toISOString());
+        if (data.get('action')==='next') await store.advanceOrder(slug, id);
       }
-      save(state);
       return redirect(res,'/owner');
     }
     if (path==='/owner/qr') {
       try {
         const {default: QR}=await import('qrcode');
-        const link=origin+'/menu/'+owner.slug;
+        const link=origin+'/menu/'+slug;
         const png=await QR.toBuffer(link,{width:480});
-        res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store','Content-Disposition':'inline; filename="'+owner.slug+'-menu.png"'});
+        res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store','Content-Disposition':'inline; filename="'+slug+'-menu.png"'});
         return res.end(png);
       } catch {
         return page(res,'QR unavailable','<p>Install dependencies with npm install to generate QR codes.</p>','en',503);
       }
     }
-    const income=owner.orders.filter(o=>o.paidAt && day(new Date(o.paidAt))===day()).reduce((sum,o)=>sum+o.total,0);
+    const [owner, menu, orders] = await Promise.all([store.restaurant(slug), store.menu(slug), store.ownerOrders(slug)]);
+    const income=orders.filter(o=>o.paidAt && day(new Date(o.paidAt))===day()).reduce((sum,o)=>sum+o.total,0);
     const editor=i=>form('/owner/menu',input('id',i?.id,'hidden')+languages.map((l,j)=>'<label>'+['English name','Bengali name','Hindi name'][j]+input(l,i?.names[j],'text',j===0?'required':'')+'</label>').join('')+'<label>Price in rupees'+input('price',i?i.price/100:'','number','step="0.01" min="0.01" required')+'</label><label class="check">'+input('active','yes','checkbox',!i||i.active?'checked':'')+' Available</label>'+'<label>Section<select name="category">'+Object.entries(sections).map(([key,names])=>'<option value="'+key+'" '+((i?.category||'mains')===key?'selected':'')+'>'+names[0]+'</option>').join('')+'</select></label>'+languages.map((lang,index)=>'<label>'+['English description','Bengali description','Hindi description'][index]+input('description_'+lang,i?.descriptions[index],'text','maxlength="240"')+'</label>').join('')+
       '<fieldset class="photo-editor"><legend>Dish photo</legend>'+photoMarkup(i?.photo)+credits(i?.photo)+photoAttribution(i?.photo,photoCreditLabels[0],false)+
       '<button type="button" data-search>Search Google Images by dish name</button><label>Candidate image URL'+input('photoUrl','','url')+'</label><label>Original source page'+input('photoSource','','url')+'</label><a hidden data-source target="_blank" rel="noopener noreferrer">Open candidate source</a><label>Upload photo<input type="file" accept="image/png,image/jpeg,image/webp"></label>'+input('upload','','hidden')+
@@ -282,14 +287,15 @@ async function serve(req,res) {
       '<label>Photo creator'+input('photo_creator','','text','maxlength="240"')+'</label><label>Photo license'+input('photo_license','','text','maxlength="240"')+'</label><label>License URL'+input('photo_licenseUrl','','url')+'</label><label>Changes to the photo'+input('photo_changes','','text','maxlength="240"')+'</label></details>'+
       '<p data-photo-status role="status"></p><label class="check">'+input('approvePhoto','yes','checkbox')+' Approve this photo and confirm permission to use it</label><label class="check">'+input('removePhoto','yes','checkbox')+' Remove current photo</label></fieldset>'+button(i?'Save item':'Add item'));
     return page(res,'Owner dashboard','<h1>'+esc(owner.name)+'</h1><section class="card"><h2>Today’s sales</h2><strong class="amount">'+currency(income)+'</strong></section><nav><a href="/menu/'+owner.slug+'">Customer menu</a><a href="/owner/qr">Restaurant QR code</a></nav><h2>Order queue</h2>'+
-      (owner.orders.length?owner.orders.map(o=>'<article class="card"><h3>Token '+o.token+' · '+esc(o.table?'Table '+o.table:'Counter')+'</h3><p>'+esc(o.date)+' · '+o.status+' · '+currency(o.total)+'</p><ul>'+o.lines.map(i=>'<li>'+esc(i.names[0])+' × '+i.qty+'</li>').join('')+'</ul>'+form('/owner/order',input('id',o.id,'hidden')+(o.status!=='Served'?'<button name="action" value="next">Advance status</button>':'')+(o.paidAt?'<p>Paid</p>':'<button name="action" value="paid">Mark paid</button>'))+'</article>').join(''):'<p>No orders yet.</p>')+
-      '<h2>Manage menu</h2><div class="grid">'+owner.items.map(i=>'<article class="card">'+editor(i)+'</article>').join('')+'<article class="card"><h3>New item</h3>'+editor()+'</article></div>'+form('/owner/logout',button('Sign out')));
+      (orders.length?orders.map(o=>'<article class="card"><h3>Token '+o.token+' · '+esc(o.table?'Table '+o.table:'Counter')+'</h3><p>'+esc(o.date)+' · '+o.status+' · '+currency(o.total)+'</p><ul>'+o.lines.map(i=>'<li>'+esc(i.names[0])+' × '+i.qty+'</li>').join('')+'</ul>'+form('/owner/order',input('id',o.id,'hidden')+(o.status!=='Served'?'<button name="action" value="next">Advance status</button>':'')+(o.paidAt?'<p>Paid</p>':'<button name="action" value="paid">Mark paid</button>'))+'</article>').join(''):'<p>No orders yet.</p>')+
+      '<h2>Manage menu</h2><div class="grid">'+menu.map(i=>'<article class="card">'+editor(i)+'</article>').join('')+'<article class="card"><h3>New item</h3>'+editor()+'</article></div>'+form('/owner/logout',button('Sign out')));
   }
   const match=/^\/menu\/([a-z-]+)(?:\/(history|credits)|\/order\/([a-f0-9]+))?$/.exec(path);
-  const restaurant=match && state.find(r=>r.slug===match[1]);
+  const restaurant=match && await store.restaurant(match[1]);
   if (!restaurant) return page(res,'Not found','<h1>Page not found</h1>','en',404);
   const [,slug,subpage,id]=match;
   const view=id ? 'order' : subpage;
+  const menuItems = !view || view === 'credits' ? await store.menu(slug) : [];
   const base='/menu/'+slug;
   const lang=languages.includes(url.searchParams.get('lang'))?url.searchParams.get('lang'):'en';
   const locale=languages.indexOf(lang);
@@ -299,7 +305,7 @@ async function serve(req,res) {
   const link=(href,title)=>'<a href="'+href+query+'">'+title+'</a>';
   const name=i=>esc(i.names[locale]||i.names[0]);
   const h='<h1>'+esc(restaurant.name)+'</h1><nav>'+languages.map((v,i)=>'<a lang="'+v+'" href="'+base+'?lang='+v+'">'+['English','বাংলা','हिन्दी'][i]+'</a>').join('')+link(base+'/history',l[5])+'</nav>';
-  const shownItems=restaurant.items.filter(i=>i.active && Object.hasOwn(sections,i.category));
+  const shownItems=menuItems.filter(i=>i.active && Object.hasOwn(sections,i.category));
   if (view==='credits') {
     const photos=[{title:creditLabels.cover,photo:cover},...shownItems.map(i=>({title:name(i),photo:i.photo}))];
     const entries=photos.map(({title,photo})=>{
@@ -310,9 +316,9 @@ async function serve(req,res) {
   }
   let cart={};
   try {cart=JSON.parse(Buffer.from(cookies['cart_'+slug]||'','base64url').toString());} catch {}
-  const lines=()=>restaurant.items.filter(i=>i.active && Number.isInteger(cart?.[i.id]) && cart[i.id]>0 && cart[i.id]<=30).map(i=>({...i,qty:cart[i.id]}));
+  const lines=()=>menuItems.filter(i=>i.active && Number.isInteger(cart?.[i.id]) && cart[i.id]>0 && cart[i.id]<=30).map(i=>({...i,qty:cart[i.id]}));
   if (req.method==='POST' && !view) {
-    const item=restaurant.items.find(i=>i.active && i.id===data.get('item'));
+    const item=menuItems.find(i=>i.active && i.id===data.get('item'));
     const action=data.get('action');
     if (item && ['add','remove'].includes(action)) {
       cart=Object.fromEntries(lines().map(i=>[i.id,i.qty]));
@@ -325,21 +331,19 @@ async function serve(req,res) {
       const counter=data.get('service')==='counter';
       if (!items.length || (!counter && !/^[a-zA-Z0-9-]{1,12}$/.test(table))) return page(res,l[1],h+'<p>Check your cart and table number.</p>'+link(base,l[11]),lang,400);
       const date=day();
-      const token=String(1+restaurant.orders.filter(o=>o.date===date).length).padStart(3,'0');
-      const order={id:secret(),guest,date,token,table:counter?'':table,lines:items.map(({names,price,qty})=>({names,price,qty})),total:items.reduce((s,i)=>s+i.qty*i.price,0),status:'Received'};
-      restaurant.orders.push(order);
-      save(state);
+      const order={id:secret(),guest,date,table:counter?'':table,lines:items.map(({names,price,qty})=>({names,price,qty})),total:items.reduce((s,i)=>s+i.qty*i.price,0),status:'Received'};
+      await store.addOrder(slug, order);
       cookie(res,'cart_'+slug,'e30',false,secureCookies);
       return redirect(res,base+'/order/'+order.id+query);
     }
     return redirect(res,base+query+(action==='remove'?'#cart':action==='add'?'#'+item?.category:''));
   }
   if (view==='history') {
-    const orders=restaurant.orders.filter(o=>o.guest===guest).reverse();
+    const orders=await store.guestOrders(slug, guest);
     return page(res,l[5],h+'<h2>'+l[5]+'</h2>'+(orders.length?orders.map(o=>'<p>'+link(base+'/order/'+o.id,l[7]+' '+o.token+' · '+o.date+' · '+currency(o.total))+'</p>').join(''):'<p>—</p>')+link(base,l[11]),lang);
   }
   if (view==='order') {
-    const o=restaurant.orders.find(order=>order.id===id && order.guest===guest);
+    const o=await store.guestOrder(slug, guest, id);
     if (!o) return page(res,'Not found','<h1>Order not found</h1>',lang,404);
     return page(res,l[6],h+'<article class="card"><h2>'+l[6]+'</h2><p>'+l[7]+' <strong data-testid="order-token">'+o.token+'</strong></p><p>'+esc(o.date)+' · '+esc(o.table?l[3]+' '+o.table:l[12])+'</p><ul>'+o.lines.map(i=>'<li>'+name(i)+' × '+i.qty+' · '+currency(i.price)+' · '+currency(i.price*i.qty)+'</li>').join('')+'</ul><p>'+l[8]+' <strong data-testid="bill-total">'+currency(o.total)+'</strong></p><p>'+l[9]+'</p></article>'+link(base,l[11]),lang);
   }
