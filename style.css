@@ -14,3 +14,75 @@
 }
 .photo-attribution dt { font-weight: 650; }
 .photo-attribution dd { margin: 0; overflow-wrap: anywhere; }
+
+.photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .6rem; margin: .55rem 0; }
+.photo-actions label { margin: .25rem 0; }
+.photo-actions [hidden], .photo-editor [data-current-attribution][hidden], .photo-editor [data-photo-status]:empty { display: none; }
+.photo-editor [data-photo-status] { margin: .4rem 0; font-size: .85rem; }
+.photo-editor details { border-top: 1px solid #dbcfb9; padding-top: .45rem; }
+.photo-editor summary { cursor: pointer; font-size: .9rem; }
+
+.restaurant-profile label { font-weight: 700; }
+.restaurant-profile textarea, .feedback-form textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: .55rem;
+  padding: .55rem;
+  border: 1px solid #a89a84;
+  border-radius: 7px;
+  background: white;
+  font: inherit;
+  resize: vertical;
+}
+.hero .restaurant-description { margin-bottom: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.restaurant-location { margin-bottom: .75rem; overflow-wrap: anywhere; }
+.restaurant-location address { font-style: normal; white-space: pre-wrap; }
+.restaurant-location a {
+  display: inline-block;
+  margin-top: .35rem;
+  padding: .35rem .8rem;
+  border-radius: 999px;
+  background: var(--cream);
+  color: var(--pine);
+  font-weight: 700;
+}
+
+.order-history-entry { display: flex; align-items: center; flex-wrap: wrap; gap: .3rem 1rem; }
+.order-history-entry p { margin: .55rem 0; }
+.feedback-form { max-width: 40rem; }
+.feedback-form fieldset { border: 1px solid #dbcfb9; border-radius: .65rem; margin: .75rem 0; min-width: 0; }
+.feedback-form legend { font-weight: 700; }
+.rating-options { display: flex; flex-wrap: wrap; gap: .2rem .8rem; }
+.rating-options label { display: inline-flex; align-items: center; gap: .25rem; cursor: pointer; }
+.rating-options input { width: auto; accent-color: var(--rust); }
+.feedback-comment { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bill-breakdown { margin: .9rem 0; }
+.bill-breakdown div { display: flex; justify-content: space-between; gap: .5rem; }
+.bill-breakdown dd { margin: 0; white-space: nowrap; text-align: right; }
+.bill-breakdown .bill-total { border-top: 1px solid #dbcfb9; margin-top: .35rem; padding-top: .35rem; }
+.kitchen-board { grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); }
+.kitchen-order { min-width: 0; overflow-wrap: anywhere; }
+.kitchen-order form + form { border-top: 1px solid #dbcfb9; margin-top: .55rem; }
+.order-progress { margin: .45rem 0; }
+.order-progress time { font-weight: 650; }
+.order-history-entry [hidden] { display: none; }
+.staff-call { margin: .75rem 0; }
+.staff-call p, .staff-alert p { margin: .25rem 0; }
+.staff-call button:disabled { cursor: default; opacity: .65; }
+.staff-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.staff-alert h3 { margin: 0; }
+.reception-bill { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.reception-bill h2, .reception-bill p { margin: 0 0 .25rem; }
+.reception-link { display: inline-block; padding: .5rem .85rem; border: 1px solid var(--pine); border-radius: .5rem; font-weight: 700; }
+.payment-options { border: 0; padding: 0; margin: .5rem 0; min-width: 0; }
+.payment-options legend { font-weight: 700; margin-bottom: .5rem; }
+.payment-option label { font-weight: 700; margin-top: 0; }
+.payment-option input { width: auto; }
+.payment-option p, .payment-record p { margin: .35rem 0; }
+.payment-qr { display: block; width: min(100%, 220px); height: auto; border-radius: .35rem; }
+.table-print { overflow-wrap: anywhere; }
+.table-print img { max-width: 100%; height: auto; }
+@media print {
+  body:has(.table-print) > header, .screen-only { display: none; }
+  .table-print { border: 0; box-shadow: none; color: #000; background: #fff; }
+}
