@@ -305,6 +305,7 @@ const feedbackCommentLimit = 1000;
 const gstinPattern = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[A-Z0-9]$/;
 const minutesInput = 'min="1" max="240" step="1" required';
 const liveOrdersScript = '<script defer src="/live-orders.js"></script>';
+const guestMotionScript = '<script defer src="/guest-motion.js"></script>';
 const serviceStatuses = {preparing:'Preparing', ready:'Ready', served:'Served'};
 const tableNumber = /^[a-zA-Z0-9-]{1,12}$/;
 const tableCodeMinutes = 15;
@@ -799,6 +800,7 @@ async function serve(req,res) {
   }
   if (path==='/photos.js') {res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(readFileSync(new URL('./photos.js',import.meta.url)));}
   if (path==='/live-orders.js') {res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(readFileSync(new URL('./live-orders.js',import.meta.url)));}
+  if (path==='/guest-motion.js') {res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(readFileSync(new URL('./guest-motion.js',import.meta.url)));}
   if (path==='/style.css') {res.writeHead(200,{'Content-Type':'text/css'});return res.end(styles);}
   if (path==='/') return page(res,'QR ordering','<h1>Find your menu</h1><div class="grid">'+(await store.restaurants()).map(r=>'<a class="card" href="/menu/'+r.slug+'">'+esc(r.name)+'</a>').join('')+'</div><nav><a href="/owner/login">Restaurant owner sign in</a><a href="/kitchen/login">Kitchen sign in</a><a href="/cashier/login">Cashier sign in</a></nav>');
   if (path === '/kitchen' || path.startsWith('/kitchen/')) return serveKitchen(req, res, path, data, cookies.kitchen);
@@ -1193,7 +1195,7 @@ async function serve(req,res) {
       if ((counter || digest) && await store.addOrder(slug, order, items.map(i=>i.id), digest)) {
         whatsapp?.kick();
         cookie(res,'cart_'+slug,'e30',false,secureCookies);
-        return redirect(res,base+'/order/'+order.id+query);
+        return redirect(res,base+'/order/'+order.id+query+'&placed=1');
       }
       if (counter || (digest && await store.tableCodeIsActive(slug, table, digest))) {
         return page(res,l[1],h+'<p>An item is unavailable. Remove it from the cart to place your order.</p>'+link(base,l[11]),lang,409);
@@ -1245,8 +1247,9 @@ async function serve(req,res) {
     const payment = receiptPayment(o);
     const qr = !payment && o.paymentLocation !== 'counter' && (await store.paymentSettings(slug)).upiQr
       ? guestPaymentQr(path, locale) : '';
-    return page(res,l[6],h+'<article class="card" data-live-order="'+esc(o.id)+'" data-guest-updates="'+esc(path+'/status'+query)+'"><h2>'+l[6]+'</h2><p>'+l[7]+' <strong data-testid="order-token">'+o.token+'</strong></p><p>'+esc(o.date)+' · '+esc(o.table?l[3]+' '+o.table:l[12])+'</p>'+progressMarkup(o,locale)+staffCallForm(o,path+'/call-staff'+query,staffCall,locale)+'<ul>'+o.lines.map(i=>'<li>'+name(i)+' × '+i.qty+' · '+currency(i.price)+' · '+currency(i.price*i.qty)+'</li>').join('')+'</ul>'+billBreakdown(orderBill(o),billLabels[locale],l[8],true)+paymentMarkup(payment,locale)+'<div data-payment-pending'+(payment?' hidden':'')+'>'+
-      guestPaymentLocation(o,path+'/payment-location'+query,locale)+'<p>'+l[9]+'</p>'+qr+'</div>'+reviewLink+'</article>'+link(base,l[11])+liveOrdersScript,lang);
+    const confirmationTitle = '<h2 class="guest-confirmation-title"><span class="guest-confirmation-check" aria-hidden="true"></span>'+l[6]+'</h2>';
+    return page(res,l[6],h+'<article class="card" data-live-order="'+esc(o.id)+'" data-guest-updates="'+esc(path+'/status'+query)+'">'+confirmationTitle+'<p>'+l[7]+' <strong data-testid="order-token">'+o.token+'</strong></p><p>'+esc(o.date)+' · '+esc(o.table?l[3]+' '+o.table:l[12])+'</p>'+progressMarkup(o,locale)+staffCallForm(o,path+'/call-staff'+query,staffCall,locale)+'<ul>'+o.lines.map(i=>'<li>'+name(i)+' × '+i.qty+' · '+currency(i.price)+' · '+currency(i.price*i.qty)+'</li>').join('')+'</ul>'+billBreakdown(orderBill(o),billLabels[locale],l[8],true)+paymentMarkup(payment,locale)+'<div data-payment-pending'+(payment?' hidden':'')+'>'+
+      guestPaymentLocation(o,path+'/payment-location'+query,locale)+'<p>'+l[9]+'</p>'+qr+'</div>'+reviewLink+'</article>'+link(base,l[11])+liveOrdersScript+guestMotionScript,lang);
   }
   const items=lines();
   const welcome=['Welcome. Take a seat, explore our kitchen, and order whenever you’re ready.','স্বাগতম। বসুন, আমাদের মেনু দেখুন এবং প্রস্তুত হলে অর্ডার করুন।','स्वागत है। आराम से बैठें, मेन्यू देखें और तैयार होने पर ऑर्डर करें।'][locale];
@@ -1263,9 +1266,9 @@ async function serve(req,res) {
   const tableVerification = (rejectedTable ? '<p role="alert">'+codeError+'</p>' : '') +
     '<label>'+codeLabel+input('tableCode','','text','maxlength="11" autocomplete="off" autocapitalize="characters" spellcheck="false"'+
       (rejectedTable?' autofocus':''))+'</label><p>'+codeHint+'</p>';
-  return page(res,l[0],hero+'<nav class="categories">'+groups.map(g=>'<a href="#'+g.id+'">'+g.title+'</a>').join('')+'</nav><a class="mobile-cart" href="#cart">'+l[1]+' · '+count+'</a><div class="layout"><div>'+menu+'</div><section id="cart" class="card cart"><h2>'+l[1]+'</h2>'+
+  return page(res,l[0],hero+'<nav class="categories">'+groups.map(g=>'<a href="#'+g.id+'">'+g.title+'</a>').join('')+'</nav><a class="mobile-cart" href="#cart" data-cart-badge>'+l[1]+' · <span data-cart-count>'+count+'</span></a><div class="layout" data-guest-menu="'+esc(slug)+'"><div>'+menu+'</div><section id="cart" class="card cart"><h2>'+l[1]+'</h2>'+
     (items.length?items.map(i=>form(base+query,'<p>'+name(i)+' × '+i.qty+' · '+currency(i.qty*i.price)+(unavailable(i)?' · '+soldOutLabel:'')+'</p>'+input('item',i.id,'hidden')+'<button name="action" value="remove" aria-label="Remove one '+name(i)+'">−</button>')).join('')+
-    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8])+form(base+query,service+tableVerification+'<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>',lang,rejectedTable?403:200);
+    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8])+form(base+query,service+tableVerification+'<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>'+guestMotionScript,lang,rejectedTable?403:200);
 }
 const server = http.createServer((req,res)=>serve(req,res).catch(error=>{
   console.error(error);

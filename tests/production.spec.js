@@ -151,6 +151,7 @@ test('production redeploy preserves orders, kitchen settings, estimates, billing
   for (const name of ['package.json', 'server.js', 'storage.js', 'notifications.js', 'billing.js', 'payments.js', 'style.css', 'photos.js', 'live-orders.js']) {
     copyFileSync(new URL('../' + name, import.meta.url), join(release, name));
   }
+  copyFileSync(new URL('../guest-motion.js', import.meta.url), join(release, 'guest-motion.js'));
   let server = await startServer(testInfo.outputDir, env);
   try {
     const guest = cookieHeader(await request.get(server.url + menu), 'guest');
