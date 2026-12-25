@@ -1171,6 +1171,11 @@ async function serve(req,res) {
   const unavailable = i => !i.active || i.soldOut;
   const soldOutLabel = ['Sold out','শেষ হয়ে গেছে','बिक चुका है'][locale];
   const [codeLabel, codeHint, codeError] = tableCodeLabels[locale];
+  const cartContents = items => items.length ? items.map(i=>form(base+query,
+    '<p>'+name(i)+' × '+i.qty+' · '+currency(i.qty*i.price)+(unavailable(i)?' · '+soldOutLabel:'')+'</p>'+
+    input('item',i.id,'hidden')+'<button name="action" value="remove" aria-label="Remove one '+name(i)+'">−</button>')).join('')+
+    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8]) : '<p>'+l[10]+'</p>';
+  const quantities = items => Object.fromEntries(items.map(i=>[i.id,i.qty]));
   let rejectedTable = '';
   if (req.method==='POST' && !view) {
     const item=menuItems.find(i=>i.id===data.get('item'));
@@ -1179,6 +1184,11 @@ async function serve(req,res) {
       cart=Object.fromEntries(lines().map(i=>[i.id,i.qty]));
       cart[item.id]=Math.max(0,Math.min(30,(cart[item.id]||0)+(action==='add'?1:-1)));
       cookie(res,'cart_'+slug,Buffer.from(JSON.stringify(cart)).toString('base64url'),false,secureCookies);
+    }
+    if ((action === 'add' || action === 'remove') && req.headers.accept === 'application/json') {
+      const items = lines();
+      res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+      return res.end(JSON.stringify({quantities:quantities(items),html:cartContents(items),canCheckout:!!items.length&&!items.some(unavailable)}));
     }
     if (action==='checkout') {
       const items=lines();
@@ -1260,15 +1270,24 @@ async function serve(req,res) {
   const menu=groups.map(g=>'<section id="'+g.id+'" class="menu-section"><h2>'+g.title+'</h2><div class="dish-grid">'+g.items.map(i=>'<article class="dish card">'+photoMarkup(i.photo,i.names[locale]||i.names[0])+'<h3>'+name(i)+'</h3><p>'+esc(i.descriptions[locale]||i.descriptions[0])+'</p><div class="dish-action"><strong>'+currency(i.price)+'</strong>'+
     (i.soldOut?'<strong>'+soldOutLabel+'</strong>':form(base+query,input('item',i.id,'hidden')+'<button name="action" value="add">'+l[2]+'</button>'))+'</div></article>').join('')+'</div></section>').join('');
   const count=items.reduce((sum,i)=>sum+i.qty,0);
+  const cartIcon = '<svg data-cart-target aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h3l3 12h12l2-8H6"/><circle cx="9" cy="20" r="1"/><circle cx="19" cy="20" r="1"/></svg>';
+  const cartCount = '<span data-cart-count>'+count+'</span>';
+  const cartError = ['Could not update the cart. Check your connection and try again.',
+    'কার্ট আপডেট করা যায়নি। সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।','कार्ट अपडेट नहीं हुआ। कनेक्शन जाँचकर फिर कोशिश करें।'][locale];
   const service = linkedTable
     ? '<label>'+l[3]+input('table',linkedTable,'text','readonly')+'</label>'
     : '<select name="service" aria-label="'+l[13]+'"><option value="table">'+l[13]+'</option><option value="counter">'+l[12]+'</option></select><label>'+l[3]+input('table',rejectedTable,'text','maxlength="12"')+'</label>';
   const tableVerification = (rejectedTable ? '<p role="alert">'+codeError+'</p>' : '') +
     '<label>'+codeLabel+input('tableCode','','text','maxlength="11" autocomplete="off" autocapitalize="characters" spellcheck="false"'+
       (rejectedTable?' autofocus':''))+'</label><p>'+codeHint+'</p>';
-  return page(res,l[0],hero+'<nav class="categories">'+groups.map(g=>'<a href="#'+g.id+'">'+g.title+'</a>').join('')+'</nav><a class="mobile-cart" href="#cart" data-cart-badge>'+l[1]+' · <span data-cart-count>'+count+'</span></a><div class="layout" data-guest-menu="'+esc(slug)+'"><div>'+menu+'</div><section id="cart" class="card cart"><h2>'+l[1]+'</h2>'+
-    (items.length?items.map(i=>form(base+query,'<p>'+name(i)+' × '+i.qty+' · '+currency(i.qty*i.price)+(unavailable(i)?' · '+soldOutLabel:'')+'</p>'+input('item',i.id,'hidden')+'<button name="action" value="remove" aria-label="Remove one '+name(i)+'">−</button>')).join('')+
-    billBreakdown(calculateBill(items,restaurant.gst),billLabels[locale],l[8])+form(base+query,service+tableVerification+'<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>'):'<p>'+l[10]+'</p>')+'</section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>'+guestMotionScript,lang,rejectedTable?403:200);
+  return page(res,l[0],hero+'<nav class="categories">'+groups.map(g=>'<a href="#'+g.id+'">'+g.title+'</a>').join('')+'</nav>'+
+    '<a class="mobile-cart" href="#cart" data-cart-badge>'+cartIcon+' '+l[1]+' · '+cartCount+'</a>'+
+    '<div class="layout" data-guest-menu="'+esc(slug)+'" data-cart-quantities="'+esc(JSON.stringify(quantities(items)))+'"><div>'+menu+'</div>'+
+    '<section id="cart" class="card cart"><h2>'+l[1]+'<span class="desktop-cart-badge" aria-hidden="true">'+cartIcon+cartCount+'</span></h2>'+
+    '<div data-cart-contents>'+cartContents(items)+'</div><p data-cart-error role="alert" hidden>'+cartError+'</p>'+
+    '<div data-cart-checkout'+(items.length?'':' hidden')+'>'+form(base+query,service+tableVerification+
+    '<button name="action" value="checkout"'+(items.some(unavailable)?' disabled':'')+'>'+l[4]+'</button>')+
+    '</div></section></div><footer class="menu-footer">'+link(base+'/credits',creditLabels.title)+'</footer>'+guestMotionScript,lang,rejectedTable?403:200);
 }
 const server = http.createServer((req,res)=>serve(req,res).catch(error=>{
   console.error(error);

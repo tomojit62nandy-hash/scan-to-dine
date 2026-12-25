@@ -33,7 +33,8 @@ test('table links stay public and dine-in checkout requires a current code for t
     await guest.getByRole('button',{name:'Add to cart'}).first().click();
     const checkoutButton = guest.getByRole('button',{name:'Place guest order'});
     const blocked = await Promise.all([
-      guest.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/menu/spice-corner')),
+      guest.waitForResponse(response => new URL(response.url()).pathname === '/menu/spice-corner' &&
+        new URLSearchParams(response.request().postData() ?? '').get('action') === 'checkout'),
       checkoutButton.click(),
     ]);
     expect(blocked[0].status()).toBe(403);
